@@ -208,6 +208,8 @@
       gl.uniform1f(P.loc('uGrain'), st.grain);
       gl.uniform1f(P.loc('uEdgeAmt'), st.edgeAmt);
       gl.uniform1f(P.loc('uVignette'), st.vignette);
+      gl.uniform1f(P.loc('uLayers'), st.layers);
+      gl.uniform1f(P.loc('uBurn'), st.burn);
     }
 
     _blur(src, tmp, dst, sigma) {
@@ -270,12 +272,15 @@
       this._blur(this.tG1, this.tC, this.tG2, 0.16);
     }
 
-    _mainUniforms(P, fr, st, iso, w, h, ox, oy, ss, alpha, keep) {
+    // `view` places the flake: its centre (pixels from the image's bottom left)
+    // and the side of the square it is fitted into.
+    _mainUniforms(P, fr, st, iso, view, ox, oy, ss, alpha, keep) {
       const gl = this.gl;
       gl.useProgram(P.prog);
       this._setField(P, fr, st, iso, keep);
       this._setLook(P, st);
-      gl.uniform2f(P.loc('uRes'), w, h);
+      gl.uniform2f(P.loc('uCenter'), view.cx, view.cy);
+      gl.uniform1f(P.loc('uFit'), view.fit);
       gl.uniform2f(P.loc('uOrigin'), ox, oy);
       gl.uniform1f(P.loc('uView'), VIEW);
       gl.uniform1i(P.loc('uSS'), ss);
@@ -292,15 +297,18 @@
     }
 
     // The live view, into the canvas at its current size.
-    render(fr, st, iso, fast) {
+    render(fr, st, iso, fast, view) {
       const gl = this.gl;
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      view = view || { cx: cw / 2, cy: ch / 2, fit: Math.min(cw, ch) };
       const keep = !!st.single;
       // A coarse mask while the flake moves, a fine one for the sharp frame.
       if (keep) this.updateKeep(fr, st, iso, fast ? 512 : 2048);
       this.prepass(fr, st, iso, keep);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      this._mainUniforms(fast ? this.pFast : this.pMain, fr, st, iso, this.canvas.width, this.canvas.height, 0, 0, 1, false, keep);
+      this._mainUniforms(fast ? this.pFast : this.pMain, fr, st, iso, view, 0, 0, 1, false, keep);
       this._draw();
     }
 
@@ -321,6 +329,7 @@
         this.updateKeep(fr, st, iso, px > 4096 ? 8192 : px > 2048 ? 4096 : 2048);
       }
       this.prepass(fr, st, iso, keep);
+      const view = { cx: width / 2, cy: height / 2, fit: Math.min(width, height) };
       if (!this.tile) this.tile = this._target(TILE, TILE, gl.RGBA8);
       const buf = new Uint8Array(TILE * TILE * 4);
       const cols = Math.ceil(width / TILE);
@@ -334,7 +343,7 @@
           const th = Math.min(TILE, height - y0);
           gl.bindFramebuffer(gl.FRAMEBUFFER, this.tile.fbo);
           gl.viewport(0, 0, tw, th);
-          this._mainUniforms(this.pMain, fr, st, iso, width, height, x0, y0, ss, alpha, keep);
+          this._mainUniforms(this.pMain, fr, st, iso, view, x0, y0, ss, alpha, keep);
           this._draw();
           gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           const img = ctx.createImageData(tw, th);

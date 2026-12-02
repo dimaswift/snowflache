@@ -2,8 +2,11 @@
  * The app: state, controls, moving through the field, and export.
  *
  * The state is one flat object. It is the kernel's parameters under the names
- * kinetic-field.md uses, plus the mirrors, the shape and the look. Everything
- * that differs from the defaults is kept in the URL, so a link reopens a flake.
+ * kinetic-field.md uses, plus the mirrors, the shape and the look.
+ *
+ * The page has two modes. Opened from a share link it is a viewer: the flake
+ * alone, with an Edit button. Otherwise it is the editor, and the flake being
+ * worked on is kept in this browser, so a reload returns to it.
  */
 (function () {
   'use strict';
@@ -12,110 +15,10 @@
   const VIEW = window.Renderer.VIEW;
   const PI = Math.PI;
 
-  // ---------------------------------------------------------------- looks
-
-  const LOOKS = {
-    glacier: {
-      bgA: '#143566', bgB: '#040a1a', lo: '#5a9ae2', hi: '#f4faff', glowC: '#74b9ff', lineC: '#3f7cc8',
-      fillAmt: 1, relief: 0.8, bevel: 0.12, spec: 0.55, shine: 36, rim: 0.3, glow: 0.75, shadow: 0,
-      line: 0.4, terrace: 0.6, irid: 0, grain: 0.004, edgeAmt: 0.25, vignette: 0.4,
-    },
-    opal: {
-      bgA: '#1b1936', bgB: '#030308', lo: '#9a92e6', hi: '#f6f4ff', glowC: '#b6a4ff', lineC: '#6a60b8',
-      fillAmt: 1, relief: 0.9, bevel: 0.14, spec: 0.7, shine: 48, rim: 0.4, glow: 0.7, shadow: 0,
-      line: 0.25, terrace: 0.5, irid: 0.8, grain: 0.004, edgeAmt: 0.25, vignette: 0.5,
-    },
-    paper: {
-      bgA: '#d9ccb4', bgB: '#c5b69a', lo: '#efe9dd', hi: '#fffdf8', glowC: '#ffffff', lineC: '#cfc5b0',
-      fillAmt: 1, relief: 0.22, bevel: 0.05, spec: 0, shine: 20, rim: 0, glow: 0, shadow: 0.6,
-      line: 0.55, terrace: 0.5, irid: 0, grain: 0.03, edgeAmt: 0, vignette: 0.25,
-    },
-    midnight: {
-      bgA: '#20335c', bgB: '#15223f', lo: '#e3e9f3', hi: '#ffffff', glowC: '#ffffff', lineC: '#b3c0d8',
-      fillAmt: 1, relief: 0.2, bevel: 0.05, spec: 0, shine: 20, rim: 0, glow: 0.12, shadow: 0.6,
-      line: 0.5, terrace: 0.5, irid: 0, grain: 0.025, edgeAmt: 0, vignette: 0.3,
-    },
-    gold: {
-      bgA: '#1b150a', bgB: '#030201', lo: '#8c5c13', hi: '#ffe8a3', glowC: '#ffb648', lineC: '#6b430b',
-      fillAmt: 1, relief: 1, bevel: 0.14, spec: 0.9, shine: 28, rim: 0.35, glow: 0.45, shadow: 0,
-      line: 0.45, terrace: 0.8, irid: 0, grain: 0.004, edgeAmt: 0.5, vignette: 0.5,
-    },
-    ink: {
-      bgA: '#ffffff', bgB: '#ffffff', lo: '#10141a', hi: '#10141a', glowC: '#ffffff', lineC: '#ffffff',
-      fillAmt: 1, relief: 0, bevel: 0.1, spec: 0, shine: 20, rim: 0, glow: 0, shadow: 0,
-      line: 0.9, terrace: 0, irid: 0, grain: 0, edgeAmt: 0, vignette: 0,
-    },
-    blueprint: {
-      bgA: '#1a4f95', bgB: '#0e3166', lo: '#cfe3ff', hi: '#ffffff', glowC: '#9cc8ff', lineC: '#ffffff',
-      fillAmt: 0.1, relief: 0, bevel: 0.1, spec: 0, shine: 20, rim: 0, glow: 0.15, shadow: 0,
-      line: 0.9, terrace: 0, irid: 0, grain: 0.02, edgeAmt: 1, vignette: 0.3,
-    },
-  };
-  const LOOK_NAMES = {
-    glacier: 'Glacier', opal: 'Opal', paper: 'Paper cut', midnight: 'Midnight paper',
-    gold: 'Gold leaf', ink: 'Ink', blueprint: 'Blueprint',
-  };
-
-  // ---------------------------------------------------------------- state
-
-  const S = K.SPEC;
-  const DEFAULTS = {
-    // mirrors
-    mirrors: 6, seam: 0, spin: 0,
-    // the slice: where the flake sits in the field (the ORIGINAL file's place, seen wider)
-    scale: 0.12, w: S.w, cx: S.cx, cy: S.cy, cz: S.cz,
-    rxy: S.rxy, rxz: S.rxz, ryz: S.ryz, rxw: S.rxw, ryw: S.ryw, rzw: S.rzw,
-    // shape
-    auto: 1, fill: 0.36, iso: 12.99704, taper: 0.9, arm: 1.2, edge: 6, blend: 1, bands: 3, bandGap: 0.12, single: 0,
-    // kernel
-    density: S.density, dt: S.dt, soften: S.soften, forceK: S.forceK, spread: S.spread, steps: S.steps,
-    rate: S.rate, size: S.size, escape: S.escape, escSoft: S.escSoft,
-    // drift
-    driftW: 0.008, driftRot: 0.004,
-    // look
-    style: 'glacier', ...LOOKS.glacier,
-  };
-  const KEYS = Object.keys(DEFAULTS);
+  // The looks, the defaults and the codes live in flake.js.
+  const F = window.Flake;
+  const { LOOKS, LOOK_NAMES, DEFAULTS } = F;
   const state = { ...DEFAULTS };
-
-  function encode(st) {
-    const parts = [];
-    for (const k of KEYS) {
-      const v = st[k];
-      if (v === DEFAULTS[k]) continue;
-      if (k === 'iso' && st.auto) continue; // derived from the solid share
-      if (typeof v === 'number') parts.push(`${k}=${+v.toPrecision(8)}`);
-      else parts.push(`${k}=${encodeURIComponent(String(v).replace(/^#/, ''))}`);
-    }
-    return parts.join('&');
-  }
-
-  function decode(hash, into) {
-    for (const part of hash.replace(/^#/, '').split('&')) {
-      const i = part.indexOf('=');
-      if (i < 1) continue;
-      const k = part.slice(0, i);
-      if (!(k in DEFAULTS)) continue;
-      const raw = decodeURIComponent(part.slice(i + 1));
-      const d = DEFAULTS[k];
-      if (typeof d === 'number') {
-        const v = parseFloat(raw);
-        if (Number.isFinite(v)) into[k] = v;
-      } else if (d.startsWith('#')) {
-        if (/^[0-9a-f]{6}$/i.test(raw)) into[k] = '#' + raw.toLowerCase();
-      } else if (k !== 'style' || raw in LOOKS) {
-        into[k] = raw;
-      }
-    }
-  }
-
-  // A short name for the files, the same for a flake's PNG and SVG.
-  function flakeId() {
-    let h = 2166136261;
-    const s = encode(state);
-    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-    return (h >>> 0).toString(36).padStart(6, '0').slice(-6);
-  }
 
   // ---------------------------------------------------------------- controls
 
@@ -165,6 +68,8 @@
       title: 'Look', open: true, rows: [
         { type: 'select', k: 'style', label: 'Style', options: LOOK_NAMES },
         { type: 'colors', items: [['bgA', 'Sky'], ['bgB', 'Far'], ['hi', 'Light'], ['lo', 'Shade'], ['lineC', 'Lines'], ['glowC', 'Glow']] },
+        { k: 'layers', label: 'Paper layers', min: 0, max: 1.5, digits: 2, hard: true, tip: 'Laser-cut paper: the flake becomes a stack of sheets, one per inner line, each in the shadow of the one above. At 0 the flake is shaded as a relief instead, with the sliders below.' },
+        { k: 'burn', label: 'Scorch', min: 0, max: 1, digits: 2, hard: true, tip: 'The laser\'s burn along every cut, in the "Lines" colour. Needs paper layers above 0.' },
         { k: 'relief', label: 'Relief', min: 0, max: 1.5, digits: 2 },
         { k: 'spec', label: 'Shine', min: 0, max: 1.5, digits: 2 },
         { k: 'glow', label: 'Glow', min: 0, max: 1.5, digits: 2 },
@@ -359,14 +264,31 @@
   const trans = { phase: 2, start: performance.now(), from: null };
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // The viewer shows a shared flake as it is: no controls, no moving through the field.
+  let viewing = false;
+
+  const WORK = 'snowflake.work';
+  function loadWork() {
+    try {
+      return F.decode(localStorage.getItem(WORK) || '');
+    } catch (err) {
+      return null; // no storage: start from the defaults
+    }
+  }
+  function saveWork() {
+    try {
+      localStorage.setItem(WORK, F.encode(state));
+    } catch (err) {
+      // No storage: the flake lives as long as the page.
+    }
+  }
+
   let saveTimer = 0;
   function touch() {
     dirty = true;
+    if (viewing) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      const h = encode(state);
-      history.replaceState(null, '', h ? '#' + h : location.pathname + location.search);
-    }, 300);
+    saveTimer = setTimeout(saveWork, 300);
   }
 
   // The frame and the level in effect. With "hold the solid share" on, the
@@ -387,6 +309,20 @@
     return { fr, iso };
   }
 
+  /*
+   * The picture fills the window and the board floats over it, so the flake is
+   * centred in the part of the window the board leaves free: to its left on a
+   * wide window, above it on a narrow one. In CSS pixels, y down.
+   */
+  function freeArea() {
+    const W = stage.clientWidth;
+    const H = stage.clientHeight;
+    const r = viewing ? null : $('panel').getBoundingClientRect();
+    if (!r || !r.width) return { cx: W / 2, cy: H / 2, fit: Math.min(W, H) };
+    if (r.left > W * 0.25) return { cx: r.left / 2, cy: H / 2, fit: Math.min(r.left, H) };
+    return { cx: W / 2, cy: r.top / 2, fit: Math.min(W, r.top) };
+  }
+
   function draw(fast) {
     const dpr = fast ? liveDpr : Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(2, Math.round(stage.clientWidth * dpr));
@@ -398,7 +334,30 @@
     // While the old flake melts, the picture still shows it; the state is already the new one.
     const st = trans.phase === 1 ? trans.from : state;
     const { fr, iso } = current(grow, st);
-    renderer.render(fr, st, iso, fast);
+    const f = freeArea();
+    renderer.render(fr, st, iso, fast, { cx: f.cx * dpr, cy: h - f.cy * dpr, fit: Math.max(2, f.fit * dpr) });
+  }
+
+  // The board's cut outline: it follows the board's size, and the snowflake cut
+  // through the header stays beside the title (on a small screen the header
+  // scrolls with the rest, and the cut-out goes with it).
+  function shapeBoard() {
+    const panel = $('panel');
+    const w = panel.clientWidth;
+    const h = panel.clientHeight;
+    if (!w || !h) return;
+    const pr = panel.getBoundingClientRect();
+    const plate = panel.querySelector('.plate').getBoundingClientRect();
+    const cut = { x: plate.left - pr.left + 22, y: plate.top - pr.top + plate.height / 2, r: 19 };
+    const inside = cut.y - cut.r > 6 && cut.y + cut.r < h - 6;
+    panel.querySelector('.face').style.clipPath = `path(evenodd, "${window.Board.path(w, h, { flake: inside ? cut : null })}")`;
+  }
+
+  // After the window or the board changes size. Messages centre over the free part.
+  function layout() {
+    shapeBoard();
+    stage.style.setProperty('--free-cx', Math.round(freeArea().cx) + 'px');
+    dirty = true;
   }
 
   // Melt the flake, then grow the new one from its centre. The state changes
@@ -490,7 +449,7 @@
   function bindPointer() {
     let drag = null;
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || viewing) return;
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch (err) {
@@ -501,7 +460,7 @@
     });
     canvas.addEventListener('pointermove', (e) => {
       if (!drag) return;
-      const k = VIEW / (0.5 * Math.min(stage.clientWidth, stage.clientHeight)); // flake radii per CSS pixel
+      const k = VIEW / (0.5 * freeArea().fit); // flake radii per CSS pixel
       const dx = (e.clientX - drag.x) * k;
       const dy = -(e.clientY - drag.y) * k;
       drag.x = e.clientX;
@@ -548,6 +507,7 @@
     canvas.addEventListener(
       'wheel',
       (e) => {
+        if (viewing) return;
         e.preventDefault();
         const d = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
         if (e.ctrlKey || e.metaKey) {
@@ -635,8 +595,8 @@
       stroke: state.lineC,
       strokeWidth: 1.1,
       background: clear ? null : state.bgA,
-      title: 'Snowflake ' + flakeId(),
-      desc: 'A 2D slice of a 4D kinetic field, folded by ' + Math.round(state.mirrors) + ' mirrors. Parameters: ' + (encode(state) || 'defaults'),
+      title: 'Snowflake ' + F.id(state),
+      desc: 'A 2D slice of a 4D kinetic field, folded by ' + Math.round(state.mirrors) + ' mirrors. Code: ' + F.encode(state),
     });
     res.stats.grid = N;
     res.stats.islands = dropped ? dropped.pieces - 1 : 0;
@@ -666,7 +626,7 @@
       toast('Encoding the PNG…', 60000);
       const blob = await new Promise((res) => out.toBlob(res, 'image/png'));
       if (!blob) throw new Error('The browser could not encode a picture this large.');
-      download(blob, `snowflake-${flakeId()}-${w}x${h}.png`);
+      download(blob, `snowflake-${F.id(state)}-${w}x${h}.png`);
       toast(`PNG saved: ${w} × ${h}`);
     } catch (err) {
       console.error(err);
@@ -686,7 +646,7 @@
       toast('Tracing the SVG…', 60000);
       await new Promise((res) => setTimeout(res, 30));
       const { svg, stats } = makeSVG();
-      download(new Blob([svg], { type: 'image/svg+xml' }), `snowflake-${flakeId()}.svg`);
+      download(new Blob([svg], { type: 'image/svg+xml' }), `snowflake-${F.id(state)}.svg`);
       const gone = stats.islands ? `, ${stats.islands} island${stats.islands > 1 ? 's' : ''} dropped` : '';
       toast(`SVG saved: ${stats.loops} paths, ${stats.curves} curves, ${Math.round(stats.bytes / 1024)} KB${gone}`, 4000);
     } catch (err) {
@@ -723,6 +683,87 @@
         }
       });
     }
+  }
+
+  // ---------------------------------------------------------------- sharing
+
+  // A link that opens a flake on its own, in the viewer.
+  function linkOf(code) {
+    return location.href.split('#')[0] + '#' + code;
+  }
+
+  async function share(code) {
+    const url = linkOf(code || F.encode(state));
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Link copied. It opens this flake on its own, with an Edit button.', 4000);
+    } catch (err) {
+      window.prompt('Copy this link:', url); // the clipboard is not available here
+    }
+  }
+
+  function setViewing(on) {
+    viewing = on;
+    document.body.classList.toggle('viewing', on);
+    if (on) setDrift(false);
+    layout();
+  }
+
+  // From the viewer into the editor, with the shared flake. The flake that was
+  // being edited before the link was opened goes one step Back.
+  function openEditor() {
+    const prev = loadWork();
+    if (prev && F.encode(prev) !== F.encode(state)) {
+      past.push(prev);
+      $('btn-back').disabled = false;
+    }
+    setViewing(false);
+    history.replaceState(null, '', location.pathname + location.search);
+    syncAll();
+    saveWork();
+  }
+
+  // ---------------------------------------------------------------- library
+
+  function showLibraryCount() {
+    const n = window.Library.count();
+    $('btn-library').textContent = n ? `Library · ${n}` : 'Library';
+  }
+
+  async function saveToLibrary() {
+    if (busy) return;
+    busy = true;
+    try {
+      // A small picture for browsing: about 15 KB, so a few hundred fit in the browser's storage.
+      const pic = await makePNG({ width: 240, height: 240, alpha: false });
+      const res = window.Library.add({ code: F.encode(state), name: F.id(state), thumb: pic.toDataURL('image/jpeg', 0.8) });
+      toast(res.already ? 'Already in the library: moved to the front' : `Saved to the library (${res.count})`);
+    } catch (err) {
+      console.error(err);
+      const full = err && (err.name === 'QuotaExceededError' || err.code === 22);
+      toast(full ? 'The browser\'s storage is full. Delete some flakes from the library first.' : 'Could not save: ' + err.message, 6000);
+    } finally {
+      busy = false;
+      dirty = true;
+      showLibraryCount();
+    }
+  }
+
+  function openLibrary() {
+    window.Library.show({
+      open(code) {
+        const st = F.decode(code);
+        if (!st) {
+          toast('That entry could not be read.');
+          return;
+        }
+        window.Library.hide();
+        snapshot();
+        startTransition(() => Object.assign(state, st));
+      },
+      share,
+      change: showLibraryCount,
+    });
   }
 
   // The GPU's field against the CPU reference, over the flake. For checking.
@@ -799,7 +840,19 @@
       console.error(err);
       return;
     }
-    decode(location.hash, state);
+    // A link opens its flake in the viewer; otherwise carry on with the last one edited.
+    const shared = F.fromHash(location.hash);
+    if (shared) {
+      Object.assign(state, shared);
+      setViewing(true);
+    } else {
+      const work = loadWork();
+      if (work) Object.assign(state, work);
+      if (location.hash.length > 1) {
+        toast('That link could not be read.', 5000);
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    }
     buildControls();
     syncAll();
     bindPointer();
@@ -819,34 +872,50 @@
       snapshot();
       startTransition(() => Object.assign(state, DEFAULTS));
     });
-    $('btn-link').addEventListener('click', async () => {
-      const h = encode(state);
-      const url = location.href.split('#')[0] + (h ? '#' + h : '');
-      try {
-        await navigator.clipboard.writeText(url);
-        toast('Link copied');
-      } catch (err) {
-        history.replaceState(null, '', url);
-        toast('Copy it from the address bar');
-      }
-    });
+    $('btn-share').addEventListener('click', () => share());
+    $('btn-save').addEventListener('click', saveToLibrary);
+    $('btn-library').addEventListener('click', openLibrary);
+    $('lib-close').addEventListener('click', () => window.Library.hide());
+    $('btn-edit').addEventListener('click', openEditor);
+    showLibraryCount();
 
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && window.Library.isOpen) {
+        window.Library.hide();
+        return;
+      }
+      if (viewing) {
+        if (e.key === 'e' || e.key === 'E') openEditor();
+        return;
+      }
+      if (window.Library.isOpen) return;
       if (e.key === ' ') {
         e.preventDefault();
         setDrift(!drifting);
       } else if (e.key === 'n' || e.key === 'N') newFlake();
       else if (e.key === 'z' || e.key === 'Z') back();
     });
+    // A share link pasted into this tab: show that flake in the viewer.
     window.addEventListener('hashchange', () => {
-      Object.assign(state, DEFAULTS);
-      decode(location.hash, state);
+      const st = F.fromHash(location.hash);
+      if (!st) return;
+      window.Library.hide();
+      Object.assign(state, st);
       syncAll();
-      dirty = true;
+      setViewing(true);
+      if (!calm) {
+        trans.phase = 2;
+        trans.start = performance.now();
+        grow = 0;
+      }
     });
-    new ResizeObserver(() => (dirty = true)).observe(stage);
+    const ro = new ResizeObserver(layout);
+    ro.observe(stage);
+    ro.observe($('panel'));
+    $('panel').querySelector('.content').addEventListener('scroll', shapeBoard, { passive: true });
+    layout();
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       const f = $('fatal');
@@ -858,7 +927,7 @@
   }
 
   // For the console and for tests.
-  window.Snow = { state, DEFAULTS, LOOKS, set, encode, makePNG, makeSVG, compareGPU, current, get renderer() { return renderer; } };
+  window.Snow = { state, DEFAULTS, LOOKS, set, encode: F.encode, share, makePNG, makeSVG, compareGPU, current, get viewing() { return viewing; }, get renderer() { return renderer; } };
 
   start();
 })();

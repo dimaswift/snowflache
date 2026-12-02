@@ -167,9 +167,10 @@ float keepAt(vec2 s) {
   // with the flake's glow and shadow. FAST takes the gradient from screen
   // derivatives (one field evaluation per pixel) for the moving view.
   const MAIN = `
-uniform vec2 uRes;        // the whole image, in pixels
-uniform vec2 uOrigin;     // this tile's corner within it
-uniform float uView;      // half the shorter side, in flake radii
+uniform vec2 uOrigin;     // this tile's corner within the whole image
+uniform vec2 uCenter;     // where the flake's centre sits in the image, in pixels
+uniform float uFit;       // the side of the square the flake is fitted into, in pixels
+uniform float uView;      // half that side, in flake radii
 uniform int uSS;          // samples per pixel side
 uniform int uAlpha;       // 1: no background, straight alpha
 uniform float uPre;       // half extent of the glow and shadow textures
@@ -201,6 +202,8 @@ uniform float uIrid;
 uniform float uGrain;
 uniform float uEdgeAmt;
 uniform float uVignette;
+uniform float uLayers;    // > 0: the flake is a stack of paper sheets, one per band
+uniform float uBurn;      // laser scorch along every cut
 
 out vec4 outColor;
 
@@ -210,9 +213,62 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// Paper fibres: fine grain along the sheet and a faint broad mottling, about
+// zero on average. q is in pixels of a 1000-pixel picture, so the paper looks
+// the same at any size.
+float fibres(vec2 q) {
+  return 0.8 * (vnoise(q * vec2(1.1, 0.5)) - 0.5) + 0.2 * (vnoise(q * 0.06 + 31.7) - 0.5);
+}
+
+const vec2 LIGHT2 = vec2(-0.5523, 0.8336);        // toward the light, in the picture's plane
+
+// How far a sheet's shadow reaches, in pixels.
+float castLength() {
+  return 9.0 * uLayers * uFit / 1000.0;
+}
+
+/*
+ * One sheet of the laser-cut stack. Sheet j is the paper where the solid
+ * function is above j bands; sheet 0 is the whole flake. A sheet is flat. It
+ * lies in the shadow of the sheets above, it is scorched along its own cut,
+ * and its cut face catches or loses the light.
+ *   sdL: the solid function half a shadow length and a whole one toward the light
+ *   dir: unit vector uphill;  gpx: the slope per pixel
+ */
+vec3 sheet(float j, float sd, vec2 sdL, vec2 dir, float gpx, float pxs, vec2 q) {
+  vec3 col = mix(uColLo, uColHi, uBands > 0.5 ? j / uBands : 1.0);
+  col *= 1.0 + 0.045 * fibres(q + j * 53.0);
+
+  if (j < uBands - 0.5) {
+    float next = (j + 1.0) * uBandGap;
+    // Cast: a sheet above stands between this point and the light. Two
+    // samples along the way, so that a narrow sheet's shadow stays joined to it;
+    // the far one is the fainter.
+    float soft = gpx * 2.2 * pxs;
+    float thrown = max(smoothstep(-1.0, 1.0, (sdL.x - next) / soft), 0.75 * smoothstep(-1.0, 1.0, (sdL.y - next) / soft));
+    // Contact: a little dark all round, right where two sheets touch.
+    float touching = 1.0 - smoothstep(0.0, 2.0 * uLayers * pxs, (next - sd) / gpx);
+    col *= 1.0 - min(0.5, 0.3 * uLayers) * max(thrown, 0.6 * touching * touching);
+  }
+
+  float own = max(sd - j * uBandGap, 0.0) / gpx;             // pixels in from this sheet's own cut
+  col *= 1.0 + 0.08 * uLayers * exp(-own / (1.1 * pxs)) * dot(-dir, LIGHT2);
+  col = mix(col, uColLine, uBurn * 0.6 * exp(-own / (3.0 * pxs)));
+  col = mix(col, uColLine * 0.4, uBurn * 0.9 * exp(-own / (0.75 * pxs)));
+  return col;
+}
+
 // One sample of the flake: premultiplied colour and coverage.
 //   grad: d(solid)/d(flake radius);  px1: one pixel;  aa: this sample's width.
-vec4 shadeFlake(vec2 s, float sd, float f0, vec2 grad, float px1, float aa) {
+vec4 shadeFlake(vec2 s, vec2 px, float sd, vec2 sdL, float f0, vec2 grad, float px1, float aa) {
   float r = length(s);
   float gl = length(grad) + 1e-6;
   float cov = clamp(0.5 + sd / (gl * aa), 0.0, 1.0);
@@ -222,7 +278,25 @@ vec4 shadeFlake(vec2 s, float sd, float f0, vec2 grad, float px1, float aa) {
 
   float sdp = max(sd, 0.0);
   float dist = sdp / (gl * px1);                  // pixels from the edge
-  float pxs = min(uRes.x, uRes.y) / 1000.0;       // line widths follow the image size
+  float pxs = uFit / 1000.0;       // line widths follow the image size
+
+  if (uLayers > 0.0) {
+    // Laser-cut paper. Across the edge between two sheets the colour is blended
+    // over one sample's width, as the flake's own edge is.
+    vec2 dir = grad / gl;
+    float gpx = gl * px1;
+    vec2 q = px / pxs;
+    float u = sdp / uBandGap;
+    float k = floor(u + 0.5);
+    vec3 pc;
+    if (uBands > 0.5 && k >= 1.0 && k <= uBands) {
+      float t = clamp(0.5 + (u - k) * uBandGap / (gl * aa), 0.0, 1.0);
+      pc = mix(sheet(k - 1.0, sdp, sdL, dir, gpx, pxs, q), sheet(k, sdp, sdL, dir, gpx, pxs, q), t);
+    } else {
+      pc = sheet(clamp(floor(u), 0.0, uBands), sdp, sdL, dir, gpx, pxs, q);
+    }
+    return vec4(pc, 1.0) * (cov * clamp(uFillAmt, 0.0, 1.0));
+  }
 
   // Height: a bevel that rises steeply from the edge, on a wider dome that
   // keeps following the field inside, so the interior is not flat.
@@ -281,17 +355,35 @@ vec4 shadeFlake(vec2 s, float sd, float f0, vec2 grad, float px1, float aa) {
   return vec4(col, 1.0) * (cov * op);
 }
 
+// The solid function half a shadow length and a whole one toward the light.
+// A dropped island casts nothing.
+vec2 solidLit(vec2 s, float px1) {
+  vec2 step1 = LIGHT2 * (0.5 * castLength() * px1);
+  float t;
+  vec2 a = s + step1;
+  vec2 b = a + step1;
+#ifdef FAST
+  // While the flake moves, one sample: three quarters of the way.
+  vec2 m = s + 1.5 * step1;
+  return vec2(keepAt(m) > 0.5 ? solid(m, t) : -1.0);
+#else
+  return vec2(keepAt(a) > 0.5 ? solid(a, t) : -1.0, keepAt(b) > 0.5 ? solid(b, t) : -1.0);
+#endif
+}
+
 void main() {
   vec2 px = gl_FragCoord.xy + uOrigin;
-  float px1 = uView / (0.5 * min(uRes.x, uRes.y));
-  vec2 sC = (px - 0.5 * uRes) * px1;
+  float px1 = uView / (0.5 * uFit);
+  vec2 sC = (px - uCenter) * px1;
   vec4 fl = vec4(0.0);
 
 #ifdef FAST
   float f0;
   float sd = solid(sC, f0);
   vec2 grad = vec2(dFdx(sd), dFdy(sd)) / px1;
-  fl = shadeFlake(sC, sd, f0, grad, px1, px1);
+  vec2 sdL = vec2(0.0);
+  if (uLayers > 0.0) sdL = solidLit(sC, px1);
+  fl = shadeFlake(sC, px, sd, sdL, f0, grad, px1, px1);
 #else
   float e = max(px1, 5e-4);
   float aa = px1 / float(uSS);
@@ -305,7 +397,9 @@ void main() {
       float sd = solid(s, f0);
       float sx = solid(s + vec2(e, 0.0), t);
       float sy = solid(s + vec2(0.0, e), t);
-      fl += shadeFlake(s, sd, f0, vec2(sx - sd, sy - sd) / e, px1, aa);
+      vec2 sdL = vec2(0.0);
+      if (uLayers > 0.0) sdL = solidLit(s, px1);
+      fl += shadeFlake(s, px + o, sd, sdL, f0, vec2(sx - sd, sy - sd) / e, px1, aa);
     }
   }
   fl /= float(uSS * uSS);
@@ -327,6 +421,7 @@ void main() {
     float rr = length(sC) / uView;
     vec3 bg = mix(uBgA, uBgB, smoothstep(0.0, 1.35, rr));
     bg *= 1.0 - uVignette * smoothstep(0.7, 2.0, rr);
+    if (uLayers > 0.0) bg *= 1.0 + 0.045 * fibres(px / (uFit / 1000.0) + 211.0);
     bg *= 1.0 - shadow;
     bg = 1.0 - (1.0 - bg) * (1.0 - uColGlow * glow);
     vec3 col = fl.rgb + bg * (1.0 - fl.a);
