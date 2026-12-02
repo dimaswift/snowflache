@@ -23,7 +23,7 @@
   </section>
 
   <p id="hint" class="strip">
-    <span><b>Drag</b> glide through the field</span>
+    <span><b>Drag</b> <span id="hint-drag">glide through the field</span></span>
     <span><b>Shift-drag</b> tilt in 3D</span>
     <span><b>Alt-drag</b> tilt into 4D</span>
     <span><b>Scroll</b> travel along w</span>
@@ -95,6 +95,10 @@
           <option value="0.004">Fit exact</option>
         </select>
       </div>
+      <div class="export-row" id="zip-row">
+        <button id="btn-zip" class="primary" title="A ZIP with one cut file per layer, a sheet with all of them, a picture and assembly notes">Export ZIP</button>
+        <span class="note">The stack to cut: a file per layer, with gluing guides</span>
+      </div>
       <div class="export-row checks">
         <label class="check"><input type="checkbox" id="svg-lines"> Inner lines in SVG</label>
         <label class="check"><input type="checkbox" id="opt-clear"> No background</label>
@@ -115,6 +119,8 @@
 <script src="js/pieces.js"></script>
 <script src="js/library.js"></script>
 <script src="js/board.js"></script>
+<script src="js/stack.js"></script>
+<script src="js/zip.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

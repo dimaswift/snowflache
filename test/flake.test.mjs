@@ -52,7 +52,7 @@ test('every parameter survives the round trip', () => {
       if (rnd() < 0.5 || t === 's') continue;
       if (t === 'f') st[k] = (rnd() - 0.5) * 20;
       else if (t === 'c') st[k] = '#' + Math.floor(rnd() * 0xffffff).toString(16).padStart(6, '0');
-      else st[k] = k === 'auto' || k === 'single' ? Math.round(rnd()) : Math.floor(rnd() * 12);
+      else st[k] = Math.floor(rnd() * (Math.min(F.LIMITS[k], 12) + 1)); // a whole number within the key's range
     }
     const code = F.encode(st);
     assert.deepEqual(carried(F.decode(code)), carried(st));

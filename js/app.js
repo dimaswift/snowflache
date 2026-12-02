@@ -93,6 +93,20 @@
       ],
     },
     {
+      title: 'Stack', note: 'layers of card', open: false, rows: [
+        { type: 'check', k: 'stack', label: 'Stack the flake in layers', tip: 'Shows a pile of flakes, each cut a step further along a path through the field. The flake itself is the top layer. Drag the picture to look around it.' },
+        { k: 'stackN', label: 'Layers', min: 2, max: 48, step: 1, digits: 0, hard: true, on: () => state.stack },
+        { type: 'choice', k: 'stackA', label: 'Shift along', options: window.Stack.AXES.map((a) => a.label), on: () => state.stack, tip: 'What changes from one layer to the next: the slice\'s place along an axis, or one of its turns.' },
+        { k: 'stackStep', label: 'Step per layer', min: -0.06, max: 0.06, digits: 4, on: () => state.stack, tip: 'How far each layer is from the one above it, measured along the path. Small steps make neighbouring layers alike.' },
+        { type: 'choice', k: 'stackPath', label: 'Path', options: window.Stack.PATHS.map((q) => q.label), on: () => state.stack, tip: 'The shape of the way through the field. A closed loop and a figure-8 come back to where they started, so the bottom layer is one step from the top one.' },
+        { type: 'choice', k: 'stackB', label: 'Second axis', options: window.Stack.AXES.map((a) => a.label), on: () => state.stack && window.Stack.PATHS[state.stackPath].two, tip: 'Paths that bend are drawn in the plane of the two axes.' },
+        { k: 'stackT', label: 'Thickness', min: 0.5, max: 10, digits: 1, hard: true, on: () => state.stack, tip: 'One layer\'s thickness, in millimetres.' },
+        { k: 'stackSize', label: 'Flake size', min: 40, max: 400, digits: 0, hard: true, on: () => state.stack, tip: 'The flake\'s diameter in millimetres: the size the layers are cut at.' },
+        { k: 'stackGap', label: 'Pull apart', min: 0, max: 4, digits: 2, hard: true, on: () => state.stack, tip: 'Air between the layers in the picture, in thicknesses, to see each one. The cut files do not change.' },
+        { type: 'choice', k: 'stackPin', label: 'Alignment', options: { 0: 'No holes', 2: '2 mm holes', 3: '3 mm holes', 4: '4 mm holes', 6: '6 mm holes' }, on: () => state.stack, tip: 'Holes for two pins or skewers through every layer, placed where all the layers are solid, so the pile lines up while the glue sets.' },
+      ],
+    },
+    {
       title: 'Drift', note: 'per second', open: false, rows: [
         { k: 'driftW', label: 'Along w', min: -0.15, max: 0.15, digits: 4, tip: 'Travel along the 4th axis. The ORIGINAL file\'s motion is 0.1287 per second, which is a fast morph here.' },
         { k: 'driftRot', label: 'Turning', min: -0.05, max: 0.05, digits: 4, tip: 'A slow turn in the xw and yz planes.' },
@@ -119,7 +133,8 @@
     if (state[k] === v) return;
     state[k] = v;
     if (ui[k]) ui[k].sync();
-    if (k === 'auto') syncAll();
+    if (k === 'auto' || k === 'stack' || k === 'stackPath') syncAll();
+    if (k === 'stack') stackMode();
     touch();
   }
 
@@ -209,6 +224,35 @@
     body.append(row);
   }
 
+  // A drop-down for a numbered choice. `options` is a list of labels (the value
+  // is the index) or an object of value: label.
+  function addChoice(body, def) {
+    const row = el('div', 'row wide');
+    if (def.tip) row.title = def.tip;
+    const sel = el('select');
+    sel.setAttribute('aria-label', def.label);
+    const pairs = Array.isArray(def.options) ? def.options.map((label, i) => [i, label]) : Object.entries(def.options);
+    for (const [value, label] of pairs) {
+      const o = el('option', null, label);
+      o.value = value;
+      sel.append(o);
+    }
+    sel.addEventListener('change', () => set(def.k, +sel.value));
+    const name = el('span', 'name', def.label);
+    ui[def.k] = {
+      sync() {
+        sel.value = String(state[def.k]);
+        if (def.on) {
+          const on = !!def.on();
+          row.classList.toggle('off', !on);
+          sel.disabled = !on;
+        }
+      },
+    };
+    row.append(name, sel);
+    body.append(row);
+  }
+
   function addColors(body, def) {
     const wrap = el('div', 'swatches');
     wrap.style.margin = '6px 0 6px';
@@ -236,6 +280,7 @@
         if (def.type === 'check') addCheck(body, def);
         else if (def.type === 'select') addSelect(body, def);
         else if (def.type === 'colors') addColors(body, def);
+        else if (def.type === 'choice') addChoice(body, def);
         else addSlider(body, def);
       }
       d.append(s, body);
@@ -245,6 +290,7 @@
 
   function syncAll() {
     for (const k in ui) ui[k].sync();
+    stackMode();
   }
 
   // ---------------------------------------------------------------- drawing
@@ -333,9 +379,52 @@
     }
     // While the old flake melts, the picture still shows it; the state is already the new one.
     const st = trans.phase === 1 ? trans.from : state;
-    const { fr, iso } = current(grow, st);
     const f = freeArea();
-    renderer.render(fr, st, iso, fast, { cx: f.cx * dpr, cy: h - f.cy * dpr, fit: Math.max(2, f.fit * dpr) });
+    const view = { cx: f.cx * dpr, cy: h - f.cy * dpr, fit: Math.max(2, f.fit * dpr) };
+    if (st.stack) {
+      // The layers are drawn again only when one of them changes; looking
+      // around the stack reuses them. Coarser while moving, and islands are
+      // only dropped for the sharp frame (finding them means reading back).
+      const res = fast ? 512 : 1024;
+      const keep = !fast && !!st.single;
+      const key = F.shapeKey({ ...st, iso: st.auto ? 0 : st.iso }) + grow + '|' + res + keep;
+      if (key !== stackDrawn) {
+        renderer.updateStack(stackScene(grow, st), res, keep);
+        stackDrawn = key;
+      }
+      renderer.renderStack(st, fast, view);
+      return;
+    }
+    const { fr, iso } = current(grow, st);
+    renderer.render(fr, st, iso, fast, view);
+  }
+
+  /*
+   * The layers of the stack, bottom first: each with its frame and its level.
+   * With "hold the solid share" on, every layer gets the level that keeps that
+   * share of it solid, as the flake would have at that place.
+   */
+  let stackDrawn = '';
+  function stackScene(g, st) {
+    st = st || state;
+    const list = window.Stack.layers(st).map((ls) => {
+      const fr = K.makeFrame(ls);
+      const iso = ls.auto ? K.autoLevel(fr, ls, ls.fill * g) : ls.iso + (1 - g) * 3;
+      return { fr, st: ls, iso };
+    });
+    const top = list[list.length - 1];
+    if (st === state && st.auto && g >= 1 && top.iso !== state.iso) {
+      state.iso = top.iso;
+      ui.iso.sync();
+    }
+    return list;
+  }
+
+  // Stack mode changes what a drag does, and what can be exported.
+  function stackMode() {
+    document.body.classList.toggle('stacking', !!state.stack);
+    $('hint-drag').textContent = state.stack ? 'look around the stack' : 'glide through the field';
+    stackDrawn = '';
   }
 
   // The board's cut outline: it follows the board's size, and the snowflake cut
@@ -449,7 +538,7 @@
   function bindPointer() {
     let drag = null;
     canvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || viewing) return;
+      if (e.button !== 0 || (viewing && !state.stack)) return;
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch (err) {
@@ -465,6 +554,13 @@
       const dy = -(e.clientY - drag.y) * k;
       drag.x = e.clientX;
       drag.y = e.clientY;
+      if (state.stack && ((!e.shiftKey && !e.altKey) || viewing)) {
+        // Round the stack, and over it: the camera, not the flake.
+        state.camYaw = wrapAngle(state.camYaw - 1.7 * dx);
+        state.camPitch = clamp(state.camPitch - 1.7 * dy, -1.45, 1.5);
+        touch();
+        return;
+      }
       if (e.shiftKey) {
         state.rxz = wrapAngle(state.rxz + 0.3 * dx);
         state.ryz = wrapAngle(state.ryz + 0.3 * dy);
@@ -552,14 +648,22 @@
       trans.phase = 0; // export the finished flake, not a frame of its growth
       grow = 1;
     }
-    const { fr, iso } = current(1);
-    return renderer.renderImage(fr, state, iso, {
+    const common = {
       width,
       height,
       ss: Math.min(width, height) <= 2200 ? 3 : 2,
       alpha: opt && 'alpha' in opt ? opt.alpha : $('opt-clear').checked,
       onProgress: opt && opt.onProgress,
-    });
+    };
+    if (state.stack) {
+      // Finer layers for a big picture, within reason for the GPU's memory.
+      const res = Math.min(width, height) > 2400 && state.stackN <= 24 ? 2048 : 1024;
+      renderer.updateStack(stackScene(1), res, !!state.single);
+      stackDrawn = '';
+      return renderer.renderImage(null, state, 0, { ...common, stack: true });
+    }
+    const { fr, iso } = current(1);
+    return renderer.renderImage(fr, state, iso, common);
   }
 
   /*
@@ -601,6 +705,16 @@
     res.stats.grid = N;
     res.stats.islands = dropped ? dropped.pieces - 1 : 0;
     return res;
+  }
+
+  // Lets the page breathe (paint, take input) in the middle of long work. Not a
+  // timer: browsers slow timers right down in a tab that is not in front.
+  function breathe() {
+    return new Promise((res) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => res();
+      ch.port2.postMessage(0);
+    });
   }
 
   let toastTimer = 0;
@@ -654,6 +768,191 @@
       toast('SVG failed: ' + err.message, 6000);
     } finally {
       busy = false;
+      dirty = true;
+    }
+  }
+
+  /*
+   * The stack as files to cut: a ZIP with one SVG per layer at full size, in
+   * millimetres, plus one sheet with all of them, a picture and the notes.
+   *
+   * In every file red is a cut and blue is a light engraving. A layer carries,
+   * in blue, the outline of the layer that goes on top of it (where to glue)
+   * and its own number, placed where that next layer will cover it. Holes for
+   * two alignment pins go through all the layers where every one is solid.
+   */
+  async function exportStack() {
+    if (busy || !state.stack) return;
+    busy = true;
+    progress(0);
+    try {
+      if (trans.phase) {
+        trans.phase = 0;
+        grow = 1;
+      }
+      toast('Tracing the layers…', 120000);
+      await new Promise((res) => setTimeout(res, 30));
+
+      const scene = stackScene(1);
+      const n = scene.length;
+      const N = Math.min(+$('svg-grid').value, 4096);
+      const extent = window.Renderer.KEEP_EXT;
+      const D = state.stackSize; // the flake's diameter, mm
+      const size = Math.round(D * 1.04 * 100) / 100; // the sheet a layer is drawn on
+      const half = size / 2;
+      const cell = (2 * extent * (D / 2)) / N;
+      // No finer than 0.02 mm: a laser's cut is several times wider than that.
+      const tol = Math.max(0.02, (+$('svg-fit').value * size) / 1000);
+      const opt = { size, radius: D / 2, levels: [0], tol, decimals: 3, minArea: 12 * cell * cell };
+
+      // A coarse picture of each layer, for placing the holes and the numbers.
+      const M = 512;
+      const cellM = (2 * extent * (D / 2)) / M;
+      const toMM = (c) => ({ x: half - extent * (D / 2) + (c.i + 0.5) * cellM, y: half + extent * (D / 2) - (c.j + 0.5) * cellM });
+      const cuts = [];
+      const masks = [];
+      for (let k = 0; k < n; k++) {
+        const { fr, st, iso } = scene[k];
+        const grid = renderer.readGrid(fr, st, iso, N, 0, extent);
+        if (state.single) window.Pieces.dropIslands(grid, N);
+        cuts.push(window.Contour.outlines(grid, N, extent, opt).paths[0]);
+        const mask = new Uint8Array(M * M);
+        const q = N / M;
+        for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) mask[j * M + i] = grid[(j * q + (q >> 1)) * N + i * q + (q >> 1)] > 0 ? 1 : 0;
+        masks.push(mask);
+        progress((k + 1) / (n + 2));
+        await breathe();
+      }
+
+      // Alignment holes: where every layer is solid, clear of every edge.
+      const pinR = state.stackPin / 2;
+      const common = new Uint8Array(M * M).fill(1);
+      for (const m of masks) for (let c = 0; c < M * M; c++) common[c] &= m[c];
+      const pins = pinR > 0 ? window.Stack.pins(common, M, (pinR + 1.2) / cellM).map(toMM) : [];
+      const circle = (c, r) => `M${(c.x - r).toFixed(3)} ${c.y.toFixed(3)}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+      const pinPath = pins.map((c) => circle(c, pinR)).join('');
+
+      // A layer's number, where the next layer will hide it and no hole is.
+      const numbers = [];
+      const pad = (v) => String(v).padStart(2, '0');
+      for (let k = 0; k < n; k++) {
+        numbers.push('');
+        if (k === n - 1) continue; // nothing covers the top layer
+        const m = new Uint8Array(M * M);
+        for (let c = 0; c < M * M; c++) m[c] = masks[k][c] & masks[k + 1][c];
+        for (const pin of pins) {
+          const reach = (pinR + 1.2) / cellM;
+          const pi = (pin.x - half + extent * (D / 2)) / cellM - 0.5;
+          const pj = (half + extent * (D / 2) - pin.y) / cellM - 0.5;
+          for (let j = Math.max(0, Math.floor(pj - reach)); j <= Math.min(M - 1, Math.ceil(pj + reach)); j++)
+            for (let i = Math.max(0, Math.floor(pi - reach)); i <= Math.min(M - 1, Math.ceil(pi + reach)); i++)
+              if (Math.hypot(i - pi, j - pj) <= reach) m[j * M + i] = 0;
+        }
+        const spot = window.Stack.deepest(m, M);
+        if (!spot) continue;
+        const h = Math.min(7, 1.1 * spot.depth * cellM); // the digits' height, mm
+        if (h < 2) continue;
+        const at = toMM(spot);
+        const probe = window.Stack.digits(pad(k + 1), 0, 0, h);
+        numbers[k] = window.Stack.digits(pad(k + 1), at.x - probe.width / 2, at.y - h / 2, h).d;
+      }
+
+      const link = linkOf(F.encode(state));
+      const esc = window.Contour.esc;
+      const layerBody = (k) =>
+        `<g id="engrave" fill="none" stroke="#0000ff" stroke-width="0.1">` +
+        (k < n - 1 && cuts[k + 1] ? `<path id="next-layer" d="${cuts[k + 1]}"/>` : '') +
+        (numbers[k] ? `<path id="number" stroke-linecap="round" d="${numbers[k]}"/>` : '') +
+        `</g>\n<g id="cut" fill="none" stroke="#ff0000" stroke-width="0.1">` +
+        (pinPath ? `<path id="alignment-holes" d="${pinPath}"/>` : '') +
+        `<path id="outline" d="${cuts[k]}"/></g>`;
+      const files = [];
+      for (let k = 0; k < n; k++) {
+        files.push({
+          name: `layer-${pad(k + 1)}.svg`,
+          data:
+            `<svg xmlns="http://www.w3.org/2000/svg" width="${size}mm" height="${size}mm" viewBox="0 0 ${size} ${size}">\n` +
+            `<title>${esc(`Snowflake stack ${F.id(state)}: layer ${k + 1} of ${n}`)}</title>\n` +
+            `<desc>${esc(`Layer ${k + 1} of ${n}, counted from the bottom. Red: cut. Blue: engrave lightly (the next layer's outline, and this layer's number). ${state.stackT} mm sheet. ${link}`)}</desc>\n` +
+            layerBody(k) + '\n</svg>\n',
+        });
+      }
+
+      // Every layer on one sheet, in order, reading left to right and down.
+      const cols = Math.ceil(Math.sqrt(n));
+      const rows = Math.ceil(n / cols);
+      const pitch = size + 6;
+      let sheet = `<svg xmlns="http://www.w3.org/2000/svg" width="${cols * pitch}mm" height="${rows * pitch}mm" viewBox="0 0 ${cols * pitch} ${rows * pitch}">\n<title>${esc(`Snowflake stack ${F.id(state)}: all ${n} layers`)}</title>\n`;
+      for (let k = 0; k < n; k++) {
+        sheet += `<g id="layer-${pad(k + 1)}" transform="translate(${(k % cols) * pitch + 3} ${Math.floor(k / cols) * pitch + 3})">\n${layerBody(k)}\n</g>\n`;
+      }
+      files.push({ name: 'all-layers.svg', data: sheet + '</svg>\n' });
+
+      progress((n + 1) / (n + 2));
+      const pic = await makePNG({ width: 1600, height: 1600, alpha: false });
+      const png = await new Promise((res) => pic.toBlob(res, 'image/png'));
+      files.push({ name: 'stack.png', data: new Uint8Array(await png.arrayBuffer()) });
+
+      const A = window.Stack.AXES[state.stackA];
+      const B = window.Stack.AXES[state.stackB];
+      const path = window.Stack.PATHS[state.stackPath];
+      const empty = cuts.map((d, k) => (d ? 0 : k + 1)).filter(Boolean);
+      const unnumbered = numbers.map((d, k) => (d || k === n - 1 ? 0 : k + 1)).filter(Boolean);
+      files.push({
+        name: 'README.txt',
+        data: [
+          `4D Snowflake: a stack of ${n} layers`,
+          '',
+          `Open this stack again:  ${link}`,
+          '',
+          'FILES',
+          `  layer-01.svg ... layer-${pad(n)}.svg   one layer each, at full size, in millimetres`,
+          '  all-layers.svg                  every layer on one sheet, in order, left to right and down',
+          '  stack.png                       the stack as the app shows it',
+          '',
+          'IN THE CUT FILES',
+          '  red lines    cut',
+          '  blue lines   engrave or score lightly. They show where the next layer up is glued,',
+          '               and the layer\'s number, which that next layer then hides.',
+          '',
+          'MEASURES',
+          `  flake diameter    ${D} mm  (each file is ${size} x ${size} mm)`,
+          `  sheet thickness   ${state.stackT} mm`,
+          `  layers            ${n}, ${(n * state.stackT).toFixed(1)} mm tall when glued`,
+          pins.length === 2
+            ? `  alignment holes   two, ${state.stackPin} mm across, in the same place in every layer`
+            : pins.length === 1
+              ? `  alignment holes   one, ${state.stackPin} mm across: the layers share room for only one. It centres a layer; turn it to the blue outline.`
+              : state.stackPin > 0
+                ? '  alignment holes   none: no place is solid in every layer with room for a hole. Use the blue outlines.'
+                : '  alignment holes   none (switched off)',
+          '',
+          'PUTTING IT TOGETHER',
+          `  1. Cut every layer from ${state.stackT} mm sheet. Layer 01 is the bottom, layer ${pad(n)} the top.`,
+          pins.length ? '  2. Stand a pin or skewer in each alignment hole of layer 01.' : '  2. Lay layer 01 down, engraved side up.',
+          '  3. Glue layer 02 onto layer 01 inside the blue outline, then layer 03 onto layer 02, and so on up.',
+          pins.length ? '  4. Pull the pins out before the glue has set hard, or trim them flush.' : '',
+          '',
+          'HOW THE LAYERS DIFFER',
+          `  Each layer is the same flake cut ${Math.abs(state.stackStep)} further along a path through the 4D field.`,
+          `  path: ${path.label.toLowerCase()}, along ${A.label}` + (path.two && B.k !== A.k ? ` and ${B.label}` : ''),
+          state.single ? '  Loose pieces were dropped: each layer is its one largest piece.' : '  Layers may have loose pieces; the blue outline on the layer below shows where each goes.',
+          empty.length ? `  Empty layers (nothing solid there): ${empty.join(', ')}.` : '',
+          unnumbered.length ? `  Layers with no room for a number: ${unnumbered.join(', ')}. Their file names tell them apart.` : '',
+          '',
+        ].filter((line, i, all) => line !== '' || all[i - 1] !== '').join('\n'),
+      });
+
+      download(new Blob([window.Zip.build(files)], { type: 'application/zip' }), `snowflake-stack-${F.id(state)}.zip`);
+      toast(`Stack saved: ${n} layers` + (pins.length ? `, ${pins.length} alignment hole${pins.length > 1 ? 's' : ''}` : ''), 4000);
+      return { files, pins, numbers, cuts, size };
+    } catch (err) {
+      console.error(err);
+      toast('The stack could not be exported: ' + err.message, 6000);
+    } finally {
+      busy = false;
+      progress(null);
+      stackDrawn = '';
       dirty = true;
     }
   }
@@ -866,6 +1165,8 @@
     $('btn-drift').addEventListener('click', () => setDrift(!drifting));
     $('btn-png').addEventListener('click', exportPNG);
     $('btn-svg').addEventListener('click', exportSVG);
+    $('btn-zip').addEventListener('click', exportStack);
+    stackMode();
     loadPrefs();
     $('opt-clear').title = 'PNG: transparent around the flake. SVG: no background rectangle.';
     $('btn-reset').addEventListener('click', () => {
@@ -927,7 +1228,7 @@
   }
 
   // For the console and for tests.
-  window.Snow = { state, DEFAULTS, LOOKS, set, encode: F.encode, share, makePNG, makeSVG, compareGPU, current, get viewing() { return viewing; }, get renderer() { return renderer; } };
+  window.Snow = { state, DEFAULTS, LOOKS, set, encode: F.encode, share, makePNG, makeSVG, exportStack, stackScene, compareGPU, current, get viewing() { return viewing; }, get renderer() { return renderer; } };
 
   start();
 })();

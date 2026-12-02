@@ -486,6 +486,219 @@ void main() {
 }
 `;
 
+
+  // One layer of a stack, as a picture the stack's view can sample: how far
+  // each point is from the layer's edge, in texels, 8 either way. 0.5 is the
+  // edge, above it is inside.
+  const LAYER = `
+uniform float uSize;
+uniform float uExtent;
+out vec4 outColor;
+void main() {
+  vec2 s = (gl_FragCoord.xy / uSize * 2.0 - 1.0) * uExtent;
+  float f0;
+  float sd = solid(s, f0);
+  float d = sd / (length(vec2(dFdx(sd), dFdy(sd))) + 1e-9);
+  d = min(d, (1.0 - length(s)) * uSize / (2.0 * uExtent));
+  if (keepAt(s) < 0.5) d = min(d, -8.0);
+  outColor = vec4(clamp(0.5 + d / 16.0, 0.0, 1.0));
+}
+`;
+
+  /*
+   * The stack: the layers as slabs of card piled along z, seen from any side.
+   * A ray goes through the slabs nearest first. Entering a slab inside the
+   * layer's outline it has hit a face; otherwise it walks across the slab and
+   * may run into the layer's cut edge, a wall. Faces are paper, scorched near
+   * the cut; walls are the charred cut itself. Layers shade one another.
+   */
+  const STACK = `
+uniform sampler2DArray uLayerTex;
+uniform int uCount;
+uniform float uThick;     // one layer, in flake radii
+uniform float uAir;       // air between layers, in flake radii
+uniform float uTexel;     // one texel of a layer's picture, in flake radii
+uniform float uLayerExt;  // the pictures' half extent
+uniform vec3 uCamR;       // the camera's right, up and forward, in the stack's frame
+uniform vec3 uCamU;
+uniform vec3 uCamF;
+
+uniform vec2 uOrigin;
+uniform vec2 uCenter;
+uniform float uFit;
+uniform float uView;
+uniform int uSS;
+uniform int uAlpha;
+
+uniform vec3 uBgA;
+uniform vec3 uBgB;
+uniform vec3 uColLo;
+uniform vec3 uColHi;
+uniform vec3 uColLine;
+uniform float uBurn;
+uniform float uGrain;
+uniform float uVignette;
+uniform float uShadow;
+uniform float uPaper;     // 1: the background is paper
+
+out vec4 outColor;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fibres(vec2 q) {
+  return 0.8 * (vnoise(q * vec2(1.1, 0.5)) - 0.5) + 0.2 * (vnoise(q * 0.06 + 31.7) - 0.5);
+}
+
+float zBot(int k) { return (float(k) - 0.5 * float(uCount)) * (uThick + uAir) + 0.5 * uAir; }
+float zTop(int k) { return zBot(k) + uThick; }
+float codeAt(int k, vec2 p) { return texture(uLayerTex, vec3(p / (2.0 * uLayerExt) + 0.5, float(k))).r; }
+
+// The light sits up and to the left of the camera and turns with it.
+vec3 light() { return normalize(-0.45 * uCamR + 0.6 * uCamU - 0.66 * uCamF); }
+
+// How much of the light the other layers keep from the point p of layer k.
+float shadowOn(vec3 p, int k) {
+  vec3 L = light();
+  if (abs(L.z) < 0.08) return 0.0;
+  int dir = L.z > 0.0 ? 1 : -1;
+  float occ = 0.0;
+  for (int i = 1; i <= 20; i++) {
+    int j = k + dir * i;
+    if (j < 0 || j >= uCount) break;
+    vec2 q0 = p.xy + L.xy * ((zBot(j) - p.z) / L.z);
+    vec2 q1 = p.xy + L.xy * ((zTop(j) - p.z) / L.z);
+    occ = max(occ, max(smoothstep(0.44, 0.56, codeAt(j, q0)), smoothstep(0.44, 0.56, codeAt(j, q1))));
+    if (occ > 0.98) break;
+  }
+  return occ;
+}
+
+// A layer's face: paper, lighter toward the top of the stack, scorched near the cut.
+vec3 faceColor(int k, vec3 p, float c, float nz) {
+  vec3 col = mix(uColLo, uColHi, uCount > 1 ? float(k) / float(uCount - 1) : 1.0);
+  col *= 1.0 + 0.045 * fibres(p.xy * 446.0 + float(k) * 53.0);
+  float inside = max(c - 0.5, 0.0) * 16.0 * uTexel;       // flake radii in from the cut
+  col = mix(col, uColLine, uBurn * 0.6 * exp(-inside / 0.0067));
+  col = mix(col, uColLine * 0.4, uBurn * 0.9 * exp(-inside / 0.0017));
+  float lit = max(light().z * nz, 0.0) * (1.0 - 0.8 * shadowOn(p, k));
+  return col * (0.5 + 0.62 * lit);
+}
+
+// A layer's cut edge: charred, darker where it meets the next layer.
+vec3 wallColor(int k, vec3 p) {
+  float e = uTexel;
+  vec2 g = vec2(codeAt(k, p.xy + vec2(e, 0.0)) - codeAt(k, p.xy - vec2(e, 0.0)),
+                codeAt(k, p.xy + vec2(0.0, e)) - codeAt(k, p.xy - vec2(0.0, e)));
+  vec3 n = vec3(-normalize(g + 1e-7), 0.0);
+  float lit = max(dot(n, light()), 0.0) * (1.0 - 0.7 * shadowOn(p, k));
+  vec3 col = mix(uColLo * 0.62, uColLine, clamp(uBurn * 1.5, 0.0, 1.0)) * (0.36 + 0.6 * lit);
+  float zf = (p.z - zBot(k)) / uThick;
+  col *= 1.0 - 0.32 * smoothstep(0.28, 0.5, abs(zf - 0.5));
+  col *= 1.0 + 0.1 * (vnoise(vec2(dot(p.xy, vec2(n.y, -n.x)), p.z) * 900.0) - 0.5);
+  return col;
+}
+
+// One ray: premultiplied colour and coverage. ground is the stack's shadow
+// on the sheet it stands on, where the ray reaches that.
+vec4 march(vec3 o, vec3 f, float pix, out float ground) {
+  vec3 acc = vec3(0.0);
+  float A = 0.0;
+  ground = 0.0;
+  bool down = f.z < 0.0;
+  if (abs(f.z) > 1e-4) {
+    for (int i = 0; i < 64; i++) {
+      if (i >= uCount || A > 0.985) break;
+      int k = down ? uCount - 1 - i : i;
+      float z0 = down ? zTop(k) : zBot(k);
+      float z1 = down ? zBot(k) : zTop(k);
+      vec3 pIn = o + f * ((z0 - o.z) / f.z);
+      vec3 pOut = o + f * ((z1 - o.z) / f.z);
+      vec2 seg = pOut.xy - pIn.xy;
+      float len = length(seg);
+      if (min(length(pIn.xy), length(pOut.xy)) > 1.05 + len) continue;
+
+      float c = codeAt(k, pIn.xy);
+      float aFace = clamp(0.5 + (c - 0.5) * 16.0 * uTexel / pix, 0.0, 1.0);
+      if (aFace > 0.0) {
+        acc += (1.0 - A) * aFace * faceColor(k, pIn, c, down ? 1.0 : -1.0);
+        A += (1.0 - A) * aFace;
+      }
+      if (aFace < 1.0 && len > 1e-6 && A < 0.985) {
+        // Across the slab, a little at a time: is the cut edge in the way?
+        vec2 dir = seg / len;
+        float t = 0.0;
+        for (int j = 0; j < 40; j++) {
+          float away = (0.5 - codeAt(k, pIn.xy + dir * t)) * 16.0 * uTexel;
+          if (away < 0.35 * uTexel) {
+            vec3 pw = vec3(pIn.xy + dir * t, mix(z0, z1, t / len));
+            acc += (1.0 - A) * wallColor(k, pw);
+            A = 1.0;
+            break;
+          }
+          t += clamp(0.7 * away, 0.6 * uTexel, 3.0 * uTexel);
+          if (t >= len) break;
+        }
+      }
+    }
+  }
+  if (A < 0.985 && down) {
+    vec3 G = o + f * ((zBot(0) - o.z) / f.z);
+    vec3 L = light();
+    if (L.z > 0.08) {
+      for (int i = 0; i < 64; i++) {
+        if (i >= uCount) break;
+        vec2 q = G.xy + L.xy * ((zBot(i) + 0.5 * uThick - G.z) / L.z);
+        ground = max(ground, smoothstep(0.3, 0.62, codeAt(i, q)));
+      }
+    }
+  }
+  return vec4(acc, A);
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy + uOrigin;
+  float px1 = uView / (0.5 * uFit);
+  vec2 sC = (px - uCenter) * px1;
+  vec4 fl = vec4(0.0);
+  float ground = 0.0;
+  for (int iy = 0; iy < uSS; iy++) {
+    for (int ix = 0; ix < uSS; ix++) {
+      vec2 s = sC + ((vec2(float(ix), float(iy)) + 0.5) / float(uSS) - 0.5) * px1;
+      float g;
+      fl += march(uCamR * s.x + uCamU * s.y - uCamF * 20.0, uCamF, px1 / float(uSS), g);
+      ground += g;
+    }
+  }
+  fl /= float(uSS * uSS);
+  ground *= max(uShadow, 0.4) * 0.55 / float(uSS * uSS);
+  float nz = hash12(px) - 0.5;
+
+  if (uAlpha == 1) {
+    float a = fl.a + ground * (1.0 - fl.a);
+    outColor = a > 0.0 ? vec4(fl.rgb / a, a) : vec4(0.0);
+  } else {
+    float rr = length(sC) / uView;
+    vec3 bg = mix(uBgA, uBgB, smoothstep(0.0, 1.35, rr));
+    bg *= 1.0 - uVignette * smoothstep(0.7, 2.0, rr);
+    if (uPaper > 0.5) bg *= 1.0 + 0.045 * fibres(px / (uFit / 1000.0) + 211.0);
+    bg *= 1.0 - ground;
+    vec3 col = fl.rgb + bg * (1.0 - fl.a);
+    col += nz * (uGrain + 1.0 / 255.0);
+    outColor = vec4(col, 1.0);
+  }
+}
+`;
+
   root.Shaders = {
     VERT,
     main: HEAD + FIELD + MAIN,
@@ -493,5 +706,7 @@ void main() {
     mask: HEAD + FIELD + MASK,
     blur: HEAD + BLUR,
     read: HEAD + FIELD + READ,
+    layer: HEAD + FIELD + LAYER,
+    stack: HEAD + 'precision highp sampler2DArray;\n' + STACK,
   };
 })(typeof self !== 'undefined' ? self : this);

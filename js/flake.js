@@ -65,6 +65,23 @@
 
   // ---------------------------------------------------------------- defaults
 
+  /*
+   * A stack of flakes (see stack.js). Off unless asked for.
+   *   stackN     how many layers
+   *   stackT     one layer's thickness, in millimetres
+   *   stackSize  the flake's diameter, in millimetres
+   *   stackA, stackB   the axes the layers shift along (indices into Stack.AXES)
+   *   stackStep  how far each layer is from the next, along the path
+   *   stackPath  the path's shape (an index into Stack.PATHS)
+   *   stackGap   air between the layers in the picture, in thicknesses
+   *   stackPin   alignment holes' diameter in the cut files, in millimetres (0: none)
+   *   camYaw, camPitch   where the stack is looked at from, in radians
+   */
+  const STACK = {
+    stack: 0, stackN: 12, stackT: 3, stackSize: 160, stackA: 0, stackB: 1, stackStep: 0.012, stackPath: 0,
+    stackGap: 0, stackPin: 3, camYaw: 0.6, camPitch: 0.85,
+  };
+
   const DEFAULTS = {
     // mirrors
     mirrors: 6, seam: 0, spin: 0,
@@ -81,6 +98,7 @@
     driftW: 0.008, driftRot: 0.004,
     // look
     style: 'laser', ...LOOKS.laser,
+    ...STACK,
   };
   const KEYS = Object.keys(DEFAULTS);
 
@@ -99,6 +117,7 @@
     rate: S.rate, size: S.size, escape: S.escape, escSoft: S.escSoft,
     driftW: 0.008, driftRot: 0.004,
     style: 'laser', ...V1_LOOKS.laser,
+    ...STACK,
   };
   const TABLES = {
     1: { defaults: V1_DEFAULTS, looks: V1_LOOKS },
@@ -142,8 +161,23 @@
     ['fillAmt', 'f'], ['relief', 'f'], ['bevel', 'f'], ['spec', 'f'], ['shine', 'f'], ['rim', 'f'],
     ['glow', 'f'], ['shadow', 'f'], ['line', 'f'], ['terrace', 'f'], ['irid', 'f'], ['grain', 'f'],
     ['edgeAmt', 'f'], ['vignette', 'f'], ['layers', 'f'], ['burn', 'f'],
+    ['stack', 'b'], ['stackN', 'b'], ['stackT', 'f'], ['stackSize', 'f'], ['stackA', 'b'], ['stackB', 'b'],
+    ['stackStep', 'f'], ['stackPath', 'b'], ['stackGap', 'f'], ['stackPin', 'f'], ['camYaw', 'f'], ['camPitch', 'f'],
   ];
-  const LIMITS = { mirrors: 64, bands: 16, auto: 1, single: 1 };
+  const LIMITS = { mirrors: 64, bands: 16, auto: 1, single: 1, stack: 1, stackN: 64, stackA: 9, stackB: 9, stackPath: 4 };
+
+  // The parameters that do not change a flake's shape: the look and the view.
+  const SURFACE = new Set([
+    'style', 'bgA', 'bgB', 'lo', 'hi', 'glowC', 'lineC', 'fillAmt', 'relief', 'bevel', 'spec', 'shine', 'rim',
+    'glow', 'shadow', 'line', 'terrace', 'irid', 'grain', 'edgeAmt', 'vignette', 'layers', 'burn',
+    'driftW', 'driftRot', 'stackT', 'stackSize', 'stackGap', 'stackPin', 'camYaw', 'camPitch', 'bands', 'bandGap',
+  ]);
+  // A string that changes exactly when the layers of a stack have to be drawn again.
+  function shapeKey(st) {
+    let s = '';
+    for (const k of KEYS) if (!SURFACE.has(k)) s += st[k] + ',';
+    return s;
+  }
 
   const f32 = new Float32Array(1);
   const f32bytes = new Uint8Array(f32.buffer);
@@ -278,5 +312,5 @@
     return (h >>> 0).toString(36).padStart(6, '0').slice(-6);
   }
 
-  return { LOOKS, LOOK_NAMES, DEFAULTS, KEYS, STYLES, WIRE, VERSION, base, encode, decode, decodeLegacy, fromHash, id };
+  return { LOOKS, LOOK_NAMES, DEFAULTS, KEYS, STYLES, WIRE, LIMITS, VERSION, base, encode, decode, decodeLegacy, fromHash, id, shapeKey };
 });

@@ -381,9 +381,14 @@
    * [-extent, extent]^2 (row 0 at the bottom). `levels[0]` is the outline
    * (filled, even-odd), the rest are inner contours (stroked).
    */
-  function buildSVG(grid, N, extent, opt) {
+  /*
+   * Path data for the contours of `grid` at each of opt.levels, in the units
+   * of a square opt.size across in which the flake's radius is opt.radius:
+   * { paths: [one string per level], stats }.
+   */
+  function outlines(grid, N, extent, opt) {
     const size = opt.size || 1000;
-    const radius = opt.radius || 400; // the flake's radius in SVG units
+    const radius = opt.radius || 400; // the flake's radius in the output's units
     const half = size / 2;
     const k = (2 * extent * radius) / N;
     const ox = half - extent * radius + 0.5 * k;
@@ -413,8 +418,14 @@
       }
       return d;
     });
+    return { paths, stats };
+  }
 
-    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  function buildSVG(grid, N, extent, opt) {
+    const size = opt.size || 1000;
+    const { paths, stats } = outlines(grid, N, extent, opt);
     const out = [];
     out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">`);
     out.push(`<title>${esc(opt.title || 'Snowflake')}</title>`);
@@ -434,5 +445,5 @@
     return { svg, stats };
   }
 
-  return { trace, area, fitLoop, buildSVG };
+  return { trace, area, fitLoop, outlines, buildSVG, esc };
 });

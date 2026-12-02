@@ -44,6 +44,21 @@ The interface is laser-cut too: the controls sit on a plywood board with finger 
 - **SVG**: the outline as one filled path, plus the inner contour lines as strokes. *Grid* sets the smallest detail that survives; *Fit* sets how closely the curves follow the traced outline.
 - **Largest piece only** (in *Shape*) drops every island, in the view and in both exports.
 
+## Stacks
+
+*Stack* (its own group in the controls) piles up flakes, each cut one step further along a path through the field, into a 3D object. The flake itself is the top layer.
+
+- **Layers**, **Thickness** and **Flake size** set the pile: how many sheets, how thick each is and how wide the flake is cut, in millimetres.
+- **Shift along** picks what changes from layer to layer: the slice's place along `w`, `x`, `y` or `z`, or one of its six turns. **Step per layer** is how far apart neighbouring layers are.
+- **Path** is the shape of the way through the field: a straight line, there and back, a closed loop, a figure-8 or a spiral. The ones that bend use a **second axis**.
+- Drag the picture to look around the stack. **Pull apart** puts air between the layers to see each one.
+
+**Export ZIP** writes the stack as files to cut and glue:
+
+- `layer-01.svg` (the bottom) to `layer-NN.svg` (the top), each at full size in millimetres. Red lines are cuts. Blue lines are light engraving: the outline of the next layer up, which shows where to glue it, and the layer's number, placed where that next layer will hide it.
+- Two alignment holes through every layer, where all the layers are solid, for pins or skewers while the glue sets. When no such place exists the notes say so, and the blue outlines do the aligning.
+- `all-layers.svg` with every layer on one sheet, `stack.png`, and `README.txt` with the measures and the assembly steps.
+
 ## Running it locally
 
 No build step and no dependencies.
@@ -60,7 +75,7 @@ Then open http://localhost:4173.
 node --test
 ```
 
-They check the CPU reference of the kernel against the reference values of the kinetic field spec it implements (`kinetic-field.md`, not part of this repository), the SVG tracer on shapes with a known outline, the piece finder, and the codes that carry a flake in a link.
+They check the CPU reference of the kernel against the reference values of the kinetic field spec it implements (`kinetic-field.md`, not part of this repository), the SVG tracer on shapes with a known outline, the piece finder, the codes that carry a flake in a link, and the stack's paths, alignment holes and ZIP.
 
 ## Files
 
@@ -74,4 +89,6 @@ They check the CPU reference of the kernel against the reference values of the k
 | `js/pieces.js` | connected pieces, for "largest piece only" |
 | `js/library.js` | the saved flakes, in the browser's local storage |
 | `js/board.js` | the control board's cut outline: finger joints, holes, the snowflake cut-out |
+| `js/stack.js` | a stack's path through the field, its alignment holes and layer numbers |
+| `js/zip.js` | a small ZIP writer for the stack's files |
 | `js/app.js` | controls, moving through the field, the viewer, sharing, export |

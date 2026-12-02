@@ -77,6 +77,13 @@
       this.pMask = new Program(gl, S.mask, 'mask');
       this.pBlur = new Program(gl, S.blur, 'blur');
       this.pRead = new Program(gl, S.read, 'read');
+      this.pLayer = new Program(gl, S.layer, 'layer');
+      this.pStack = new Program(gl, S.stack, 'stack');
+      // A stack's layers: one slice of an array texture each.
+      this.stackTex = null;
+      this.stackFbo = gl.createFramebuffer();
+      this.stackN = 0;
+      this.stackRes = 0;
 
       gl.bindVertexArray(gl.createVertexArray());
       gl.disable(gl.DEPTH_TEST);
@@ -255,6 +262,94 @@
       }
     }
 
+    /*
+     * Draws the layers of a stack into the layer texture, bottom layer first.
+     * `list` holds { fr, st, iso } per layer; `res` is the pictures' side;
+     * `keep` applies "largest piece only" to each layer on its own.
+     */
+    updateStack(list, res, keep) {
+      const gl = this.gl;
+      const n = list.length;
+      if (!this.stackTex || this.stackN !== n || this.stackRes !== res) {
+        if (this.stackTex) gl.deleteTexture(this.stackTex);
+        this.stackTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.stackTex);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, res, res, n);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        this.stackN = n;
+        this.stackRes = res;
+      }
+      const P = this.pLayer;
+      for (let k = 0; k < n; k++) {
+        const { fr, st, iso } = list[k];
+        if (keep) this.updateKeep(fr, st, iso, 512);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.stackFbo);
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.stackTex, 0, k);
+        gl.viewport(0, 0, res, res);
+        gl.useProgram(P.prog);
+        this._setField(P, fr, st, iso, keep);
+        gl.uniform1f(P.loc('uSize'), res);
+        gl.uniform1f(P.loc('uExtent'), KEEP_EXT);
+        this._draw();
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    _stackUniforms(st, view, ox, oy, ss, alpha) {
+      const gl = this.gl;
+      const P = this.pStack;
+      gl.useProgram(P.prog);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.stackTex);
+      gl.uniform1i(P.loc('uLayerTex'), 4);
+      const g = Renderer.stackGeometry(st);
+      gl.uniform1i(P.loc('uCount'), this.stackN);
+      gl.uniform1f(P.loc('uThick'), g.thick);
+      gl.uniform1f(P.loc('uAir'), g.air);
+      gl.uniform1f(P.loc('uTexel'), (2 * KEEP_EXT) / this.stackRes);
+      gl.uniform1f(P.loc('uLayerExt'), KEEP_EXT);
+      // The camera looks at the stack's middle from camPitch above the layers'
+      // plane; at camYaw 0 and straight above, the flake stands as it does flat.
+      const a = -Math.PI / 2 + st.camYaw;
+      const e = Math.max(-1.5, Math.min(1.5, st.camPitch));
+      const ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(e), se = Math.sin(e);
+      gl.uniform3f(P.loc('uCamR'), -sa, ca, 0);
+      gl.uniform3f(P.loc('uCamU'), -ca * se, -sa * se, ce);
+      gl.uniform3f(P.loc('uCamF'), -ce * ca, -ce * sa, -se);
+      gl.uniform2f(P.loc('uCenter'), view.cx, view.cy);
+      gl.uniform1f(P.loc('uFit'), view.fit);
+      gl.uniform2f(P.loc('uOrigin'), ox, oy);
+      gl.uniform1f(P.loc('uView'), g.view);
+      gl.uniform1i(P.loc('uSS'), ss);
+      gl.uniform1i(P.loc('uAlpha'), alpha ? 1 : 0);
+      const c3 = (name, hex) => gl.uniform3fv(P.loc(name), hexToRgb(hex));
+      c3('uBgA', st.bgA);
+      c3('uBgB', st.bgB);
+      c3('uColLo', st.lo);
+      c3('uColHi', st.hi);
+      c3('uColLine', st.lineC);
+      gl.uniform1f(P.loc('uBurn'), st.burn);
+      gl.uniform1f(P.loc('uGrain'), st.grain);
+      gl.uniform1f(P.loc('uVignette'), st.vignette);
+      gl.uniform1f(P.loc('uShadow'), st.shadow);
+      gl.uniform1f(P.loc('uPaper'), st.layers > 0 ? 1 : 0);
+    }
+
+    // The stack's picture, into the canvas. updateStack comes first.
+    renderStack(st, fast, view) {
+      const gl = this.gl;
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, cw, ch);
+      this._stackUniforms(st, view || { cx: cw / 2, cy: ch / 2, fit: Math.min(cw, ch) }, 0, 0, fast ? 1 : 2, false);
+      this._draw();
+    }
+
     // Coverage, then the shadow and the two glow textures.
     prepass(fr, st, iso, keep) {
       const gl = this.gl;
@@ -324,11 +419,13 @@
 
       // The mask as fine as the picture's own pixels, within what memory allows.
       const keep = !!st.single;
-      if (keep) {
-        const px = (Math.min(width, height) * KEEP_EXT) / VIEW;
-        this.updateKeep(fr, st, iso, px > 4096 ? 8192 : px > 2048 ? 4096 : 2048);
+      if (!opt.stack) {
+        if (keep) {
+          const px = (Math.min(width, height) * KEEP_EXT) / VIEW;
+          this.updateKeep(fr, st, iso, px > 4096 ? 8192 : px > 2048 ? 4096 : 2048);
+        }
+        this.prepass(fr, st, iso, keep);
       }
-      this.prepass(fr, st, iso, keep);
       const view = { cx: width / 2, cy: height / 2, fit: Math.min(width, height) };
       if (!this.tile) this.tile = this._target(TILE, TILE, gl.RGBA8);
       const buf = new Uint8Array(TILE * TILE * 4);
@@ -343,7 +440,8 @@
           const th = Math.min(TILE, height - y0);
           gl.bindFramebuffer(gl.FRAMEBUFFER, this.tile.fbo);
           gl.viewport(0, 0, tw, th);
-          this._mainUniforms(this.pMain, fr, st, iso, view, x0, y0, ss, alpha, keep);
+          if (opt.stack) this._stackUniforms(st, view, x0, y0, ss, alpha);
+          else this._mainUniforms(this.pMain, fr, st, iso, view, x0, y0, ss, alpha, keep);
           this._draw();
           gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, buf);
           const img = ctx.createImageData(tw, th);
@@ -354,7 +452,13 @@
           ctx.putImageData(img, x0, height - y0 - th);
           done++;
           if (onProgress) onProgress(done / (cols * rows));
-          await new Promise((res) => setTimeout(res, 0));
+          // A pause between tiles so the page stays alive. Not a timer:
+          // browsers hold timers back in a tab that is not in front.
+          await new Promise((res) => {
+            const ch = new MessageChannel();
+            ch.port1.onmessage = () => res();
+            ch.port2.postMessage(0);
+          });
         }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -404,6 +508,15 @@
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return out || new Float32Array(t.bytes.buffer, 0, N * N);
+    }
+
+    // A stack's measures in flake radii, and how far out its picture has to reach.
+    static stackGeometry(st) {
+      const n = Math.max(1, Math.min(64, Math.round(st.stackN)));
+      const thick = Math.max(0.001, st.stackT / Math.max(1, st.stackSize / 2));
+      const air = thick * Math.max(0, st.stackGap);
+      const height = n * thick + (n - 1) * air;
+      return { n, thick, air, height, view: VIEW * Math.hypot(1, height / 2) };
     }
 
     // Arms point up at spin 0.
