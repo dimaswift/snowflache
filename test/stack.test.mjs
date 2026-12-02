@@ -90,6 +90,22 @@ test('the layers are the flake shifted, with the flake itself on top', () => {
   assert.equal(same[0].cx, st.cx);
 });
 
+test("a tower's slices run over the same stretch of path as the stack's layers", () => {
+  for (const p of S.PATHS) {
+    const stack = S.offsets(9, path(p.id), 0.02);
+    const fine = S.offsets(9, path(p.id), 0.02, 33); // four slices to a layer
+    assert.equal(fine.length, 66);
+    for (let k = 0; k < 9; k++) {
+      assert.ok(Math.abs(fine[8 * k] - stack[2 * k]) < 2e-4 && Math.abs(fine[8 * k + 1] - stack[2 * k + 1]) < 2e-4, `${p.id}: layer ${k}`);
+    }
+  }
+  const st = { ...F.DEFAULTS, stackN: 6, stackStep: 0.01, stackA: 0, stackPath: path('line') };
+  const slices = S.layers(st, 21);
+  assert.equal(slices.length, 21);
+  assert.deepEqual(slices[20], st); // the top is still the flake itself
+  assert.ok(Math.abs(slices[0].w - (st.w + 0.05)) < 1e-9); // and the bottom the stack's bottom layer
+});
+
 test('depth is the distance to the edge, and the deepest cell is the middle', () => {
   const N = 64;
   const disc = new Uint8Array(N * N);

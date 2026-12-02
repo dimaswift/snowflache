@@ -57,11 +57,15 @@
    * Where each of n layers sits along a path: n pairs (first axis, second
    * axis), flat, starting at 0, 0. Neighbours are `step` apart measured along
    * the path.
+   *
+   * With `count`, the same stretch of path (from the first layer to the last)
+   * is given as that many evenly spaced points instead: a tower's slices.
    */
-  function offsets(n, pathIndex, step) {
+  function offsets(n, pathIndex, step, count) {
     const path = PATHS[whole(pathIndex, 0, PATHS.length - 1)];
-    const out = new Float64Array(2 * n);
-    if (n < 2 || !step) return out;
+    const m = count || n;
+    const out = new Float64Array(2 * m);
+    if (n < 2 || m < 2 || !step) return out;
 
     // Walk the curve finely, measuring it.
     const M = 4096;
@@ -79,8 +83,8 @@
     const scale = (gaps * Math.abs(step)) / len[M];
     const sign = step < 0 ? -1 : 1;
     let i = 0;
-    for (let k = 0; k < n; k++) {
-      const at = (len[M] * k) / gaps;
+    for (let k = 0; k < m; k++) {
+      const at = (len[M] * (k / (m - 1)) * (n - 1)) / gaps;
       while (i < M - 1 && len[i + 1] < at) i++;
       const span = len[i + 1] - len[i];
       const t = span > 0 ? (at - len[i]) / span : 0;
@@ -95,13 +99,15 @@
   /*
    * The flakes of a stack, bottom layer first. Each is a copy of the state
    * with the chosen parameters shifted; the last one is the state unshifted.
+   * With `count`, that many slices over the same stretch of path: a tower.
    */
-  function layers(st) {
-    const n = whole(st.stackN, 1, 64);
+  function layers(st, count) {
+    const layersN = whole(st.stackN, 1, 64);
+    const n = count || layersN;
     const path = PATHS[whole(st.stackPath, 0, PATHS.length - 1)];
     const A = AXES[whole(st.stackA, 0, AXES.length - 1)];
     const B = AXES[whole(st.stackB, 0, AXES.length - 1)];
-    const off = offsets(n, st.stackPath, st.stackStep);
+    const off = offsets(layersN, st.stackPath, st.stackStep, n);
     const out = [];
     for (let k = 0; k < n; k++) {
       const j = n - 1 - k; // steps down from the top

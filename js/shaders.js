@@ -487,21 +487,23 @@ void main() {
 `;
 
 
-  // One layer of a stack, as a picture the stack's view can sample: how far
-  // each point is from the layer's edge, in texels, 8 either way. 0.5 is the
-  // edge, above it is inside.
+  // One layer of a stack or slice of a tower, as a picture to sample: how far
+  // each point is from the outline, in texels, over a range of uRange texels
+  // (half of it either side). 0.5 is the outline, above it is inside.
   const LAYER = `
 uniform float uSize;
+uniform vec2 uTile;       // where this picture starts in its target (several can share one)
 uniform float uExtent;
+uniform float uRange;
 out vec4 outColor;
 void main() {
-  vec2 s = (gl_FragCoord.xy / uSize * 2.0 - 1.0) * uExtent;
+  vec2 s = ((gl_FragCoord.xy - uTile) / uSize * 2.0 - 1.0) * uExtent;
   float f0;
   float sd = solid(s, f0);
   float d = sd / (length(vec2(dFdx(sd), dFdy(sd))) + 1e-9);
   d = min(d, (1.0 - length(s)) * uSize / (2.0 * uExtent));
-  if (keepAt(s) < 0.5) d = min(d, -8.0);
-  outColor = vec4(clamp(0.5 + d / 16.0, 0.0, 1.0));
+  if (keepAt(s) < 0.5) d = min(d, -0.5 * uRange);
+  outColor = vec4(clamp(0.5 + d / uRange, 0.0, 1.0));
 }
 `;
 
@@ -699,6 +701,215 @@ void main() {
 }
 `;
 
+
+  /*
+   * The tower: the stack made continuous. Its slices fill a 3D texture, and a
+   * ray is walked through that block until it is inside. The surface is
+   * smooth, so it is lit as one: by its slope, by how hemmed in a point is,
+   * and by what stands between it and the light.
+   */
+  const TOWER = `
+uniform highp sampler3D uVol;
+uniform highp sampler3D uLoose;   // "largest piece only": 1 away from the largest piece
+uniform int uLooseOn;
+uniform float uHeight;    // the tower's height, in flake radii
+uniform float uTexel;     // one texel across a slice, in flake radii
+uniform float uSliceZ;    // from one slice to the next, in flake radii
+uniform float uLayerExt;
+uniform vec3 uCamR;
+uniform vec3 uCamU;
+uniform vec3 uCamF;
+
+uniform vec2 uOrigin;
+uniform vec2 uCenter;
+uniform float uFit;
+uniform float uView;
+uniform int uSS;
+uniform int uAlpha;
+
+uniform vec3 uBgA;
+uniform vec3 uBgB;
+uniform vec3 uColLo;
+uniform vec3 uColHi;
+uniform float uSpec;
+uniform float uGrain;
+uniform float uVignette;
+uniform float uShadow;
+uniform float uPaper;
+
+out vec4 outColor;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fibres(vec2 q) {
+  return 0.8 * (vnoise(q * vec2(1.1, 0.5)) - 0.5) + 0.2 * (vnoise(q * 0.06 + 31.7) - 0.5);
+}
+
+const float RIM = 1.03;
+// How far inside the tower a point is, as stored (0.5 is the surface). A
+// loose piece reads as empty space.
+float codeAt(vec3 p) {
+  vec3 uvw = vec3(p.xy / (2.0 * uLayerExt) + 0.5, p.z / uHeight + 0.5);
+  float c = texture(uVol, uvw).r;
+  if (uLooseOn == 1 && texture(uLoose, uvw).r > 0.5) c = min(c, 0.3);
+  return c;
+}
+bool inBlock(vec3 p) { return abs(p.z) < 0.5 * uHeight && dot(p.xy, p.xy) < RIM * RIM; }
+vec3 light() { return normalize(-0.45 * uCamR + 0.6 * uCamU - 0.66 * uCamF); }
+
+vec3 shade(vec3 p, vec3 n, vec3 f) {
+  vec3 L = light();
+  // Hemmed in: material close by, out along the normal.
+  float ao = 0.5 * smoothstep(0.42, 0.62, codeAt(p + n * (2.5 * uTexel)))
+           + 0.3 * smoothstep(0.42, 0.62, codeAt(p + n * (6.0 * uTexel)))
+           + 0.2 * smoothstep(0.42, 0.62, codeAt(p + n * (12.0 * uTexel)));
+  // In shadow: material on the way to the light.
+  float sh = 0.0;
+  float s = 2.5 * uTexel;
+  vec3 from = p + n * (1.5 * uTexel);
+  for (int i = 0; i < 18; i++) {
+    vec3 q = from + L * s;
+    if (!inBlock(q)) break;
+    sh = max(sh, smoothstep(0.46, 0.58, codeAt(q)));
+    s *= 1.3;
+  }
+  float diff = max(dot(n, L), 0.0) * (1.0 - 0.8 * sh);
+  vec3 col = mix(uColLo, uColHi, 0.82) * (0.34 + 0.26 * (1.0 - ao) + 0.6 * diff);
+  col += 0.45 * uSpec * (1.0 - sh) * pow(max(dot(n, normalize(L - f)), 0.0), 40.0);
+  return col;
+}
+
+// One ray: colour and whether it hit. ground is the tower's shadow on the
+// sheet it stands on, where the ray reaches that instead.
+vec4 march(vec3 o, vec3 f, out float ground) {
+  ground = 0.0;
+  float hz = 0.5 * uHeight;
+  float t0 = -1e4;
+  float t1 = 1e4;
+  bool miss = false;
+  if (abs(f.z) > 1e-5) {
+    float ta = (-hz - o.z) / f.z;
+    float tb = (hz - o.z) / f.z;
+    t0 = min(ta, tb);
+    t1 = max(ta, tb);
+  } else if (abs(o.z) > hz) {
+    miss = true;
+  }
+  float a = dot(f.xy, f.xy);
+  if (a > 1e-8) {
+    float b = dot(o.xy, f.xy);
+    float disc = b * b - a * (dot(o.xy, o.xy) - RIM * RIM);
+    if (disc <= 0.0) miss = true;
+    else {
+      float sq = sqrt(disc);
+      t0 = max(t0, (-b - sq) / a);
+      t1 = min(t1, (-b + sq) / a);
+    }
+  } else if (dot(o.xy, o.xy) > RIM * RIM) {
+    miss = true;
+  }
+
+  vec4 res = vec4(0.0);
+  if (!miss && t1 > t0) {
+    float t = t0;
+    float before = t0;
+    float c = codeAt(o + f * t);
+    bool hit = c > 0.5;
+    bool flatEnd = hit;                      // inside at the way in: an end of the tower
+    if (!hit) {
+      for (int i = 0; i < 220; i++) {
+        float away = (0.5 - c) * 16.0 * uTexel;
+        float dt = max(min(0.7 * away / max(sqrt(a), 1e-4), 0.8 * uSliceZ / max(abs(f.z), 1e-4)), 0.35 * uTexel);
+        before = t;
+        t += dt;
+        if (t >= t1) break;
+        c = codeAt(o + f * t);
+        if (c > 0.5) { hit = true; break; }
+      }
+      if (hit) {
+        for (int i = 0; i < 6; i++) {
+          float mid = 0.5 * (before + t);
+          if (codeAt(o + f * mid) > 0.5) t = mid; else before = mid;
+        }
+      }
+    }
+    if (hit) {
+      vec3 p = o + f * t;
+      vec3 n;
+      if (flatEnd) {
+        n = vec3(0.0, 0.0, p.z > 0.0 ? 1.0 : -1.0);
+      } else {
+        // A slope taken over a few texels and slices: smoother than the
+        // steps of the stored values.
+        float ex = 1.5 * uTexel;
+        float ez = 1.5 * uSliceZ;
+        vec3 g = vec3(codeAt(p + vec3(ex, 0.0, 0.0)) - codeAt(p - vec3(ex, 0.0, 0.0)),
+                      codeAt(p + vec3(0.0, ex, 0.0)) - codeAt(p - vec3(0.0, ex, 0.0)),
+                      (codeAt(p + vec3(0.0, 0.0, ez)) - codeAt(p - vec3(0.0, 0.0, ez))) * ex / ez);
+        n = -normalize(g + 1e-7);
+      }
+      res = vec4(shade(p, n, f), 1.0);
+    }
+  }
+  if (res.a < 0.5 && f.z < -1e-4) {
+    vec3 G = o + f * ((-hz - o.z) / f.z);
+    vec3 L = light();
+    if (L.z > 0.08) {
+      float span = uHeight / L.z;
+      for (int i = 0; i < 20; i++) {
+        vec3 q = G + L * (span * (float(i) + 0.5) / 20.0);
+        if (dot(q.xy, q.xy) < RIM * RIM) ground = max(ground, smoothstep(0.3, 0.62, codeAt(q)));
+      }
+    }
+  }
+  return res;
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy + uOrigin;
+  float px1 = uView / (0.5 * uFit);
+  vec2 sC = (px - uCenter) * px1;
+  vec4 fl = vec4(0.0);
+  float ground = 0.0;
+  for (int iy = 0; iy < uSS; iy++) {
+    for (int ix = 0; ix < uSS; ix++) {
+      vec2 s = sC + ((vec2(float(ix), float(iy)) + 0.5) / float(uSS) - 0.5) * px1;
+      float g;
+      vec4 r = march(uCamR * s.x + uCamU * s.y - uCamF * 20.0, uCamF, g);
+      fl += vec4(r.rgb * r.a, r.a);
+      ground += g;
+    }
+  }
+  fl /= float(uSS * uSS);
+  ground *= max(uShadow, 0.4) * 0.55 / float(uSS * uSS);
+  float nz = hash12(px) - 0.5;
+
+  if (uAlpha == 1) {
+    float al = fl.a + ground * (1.0 - fl.a);
+    outColor = al > 0.0 ? vec4(fl.rgb / al, al) : vec4(0.0);
+  } else {
+    float rr = length(sC) / uView;
+    vec3 bg = mix(uBgA, uBgB, smoothstep(0.0, 1.35, rr));
+    bg *= 1.0 - uVignette * smoothstep(0.7, 2.0, rr);
+    if (uPaper > 0.5) bg *= 1.0 + 0.045 * fibres(px / (uFit / 1000.0) + 211.0);
+    bg *= 1.0 - ground;
+    vec3 col = fl.rgb + bg * (1.0 - fl.a);
+    col += nz * (uGrain + 1.0 / 255.0);
+    outColor = vec4(col, 1.0);
+  }
+}
+`;
+
   root.Shaders = {
     VERT,
     main: HEAD + FIELD + MAIN,
@@ -708,5 +919,6 @@ void main() {
     read: HEAD + FIELD + READ,
     layer: HEAD + FIELD + LAYER,
     stack: HEAD + 'precision highp sampler2DArray;\n' + STACK,
+    tower: HEAD + 'precision highp sampler3D;\n' + TOWER,
   };
 })(typeof self !== 'undefined' ? self : this);

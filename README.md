@@ -44,16 +44,24 @@ The interface is laser-cut too: the controls sit on a plywood board with finger 
 - **SVG**: the outline as one filled path, plus the inner contour lines as strokes. *Grid* sets the smallest detail that survives; *Fit* sets how closely the curves follow the traced outline.
 - **Largest piece only** (in *Shape*) drops every island, in the view and in both exports.
 
-## Stacks
+## Stacks and towers
 
-*Stack* (its own group in the controls) piles up flakes, each cut one step further along a path through the field, into a 3D object. The flake itself is the top layer.
+*Form* (its own group in the controls) is a flat flake, a stack or a tower. A **stack** piles up flakes, each cut one step further along a path through the field, into a 3D object; the flake itself is the top layer. A **tower** is the same thing made continuous: one smooth solid, as tall as the stack and running over the same stretch of the path.
 
 - **Layers**, **Thickness** and **Flake size** set the pile: how many sheets, how thick each is and how wide the flake is cut, in millimetres.
 - **Shift along** picks what changes from layer to layer: the slice's place along `w`, `x`, `y` or `z`, or one of its six turns. **Step per layer** is how far apart neighbouring layers are.
 - **Path** is the shape of the way through the field: a straight line, there and back, a closed loop, a figure-8 or a spiral. The ones that bend use a **second axis**.
-- Drag the picture to look around the stack. **Pull apart** puts air between the layers to see each one.
+- Drag the picture to look around a stack or a tower. **Pull apart** puts air between a stack's layers to see each one.
 
-**Export ZIP** writes the stack as files to cut and glue:
+**Export STL** writes a solid to print, in millimetres. What it holds follows the form:
+
+- a flat flake: the flake, as thick as one layer;
+- a stack: a ZIP with one STL per layer, each lying flat, with the same alignment holes as the cut files, and `stack-assembled.stl` with every layer at its height;
+- a tower: the continuous solid. With "Largest piece only" on, it is the one largest piece that holds together in 3D, in the file and in the picture (there the loose pieces go a moment after the picture settles).
+
+*Draft*, *Normal*, *Fine* and *Ultra* set how closely an outline is followed and, for a tower, the size of the cubes its surface is built from (0.86, 0.57, 0.41 and 0.29 mm on a 160 mm flake). A tower's file about doubles with each step: an Ultra tower runs to hundreds of megabytes.
+
+**Cut files** (stack only) writes the stack as SVGs to cut and glue:
 
 - `layer-01.svg` (the bottom) to `layer-NN.svg` (the top), each at full size in millimetres. Red lines are cuts. Blue lines are light engraving: the outline of the next layer up, which shows where to glue it, and the layer's number, placed where that next layer will hide it.
 - Two alignment holes through every layer, where all the layers are solid, for pins or skewers while the glue sets. When no such place exists the notes say so, and the blue outlines do the aligning.
@@ -75,7 +83,7 @@ Then open http://localhost:4173.
 node --test
 ```
 
-They check the CPU reference of the kernel against the reference values of the kinetic field spec it implements (`kinetic-field.md`, not part of this repository), the SVG tracer on shapes with a known outline, the piece finder, the codes that carry a flake in a link, and the stack's paths, alignment holes and ZIP.
+They check the CPU reference of the kernel against the reference values of the kinetic field spec it implements (`kinetic-field.md`, not part of this repository), the SVG tracer on shapes with a known outline, the piece finder, the codes that carry a flake in a link, the stack's paths, alignment holes and ZIP, and the solids made for printing (closed surfaces of the right volume).
 
 ## Files
 
@@ -91,4 +99,5 @@ They check the CPU reference of the kernel against the reference values of the k
 | `js/board.js` | the control board's cut outline: finger joints, holes, the snowflake cut-out |
 | `js/stack.js` | a stack's path through the field, its alignment holes and layer numbers |
 | `js/zip.js` | a small ZIP writer for the stack's files |
+| `js/mesh.js` | solids for printing: outlines cut into triangles, layers pushed up, a tower's surface, STL |
 | `js/app.js` | controls, moving through the field, the viewer, sharing, export |

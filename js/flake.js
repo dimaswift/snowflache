@@ -66,7 +66,9 @@
   // ---------------------------------------------------------------- defaults
 
   /*
-   * A stack of flakes (see stack.js). Off unless asked for.
+   * A stack of flakes, or a tower (see stack.js). Off unless asked for.
+   *   stack      the form: 0 a flat flake, 1 a stack of layers, 2 a tower,
+   *              which is the stack made continuous
    *   stackN     how many layers
    *   stackT     one layer's thickness, in millimetres
    *   stackSize  the flake's diameter, in millimetres
@@ -164,7 +166,7 @@
     ['stack', 'b'], ['stackN', 'b'], ['stackT', 'f'], ['stackSize', 'f'], ['stackA', 'b'], ['stackB', 'b'],
     ['stackStep', 'f'], ['stackPath', 'b'], ['stackGap', 'f'], ['stackPin', 'f'], ['camYaw', 'f'], ['camPitch', 'f'],
   ];
-  const LIMITS = { mirrors: 64, bands: 16, auto: 1, single: 1, stack: 1, stackN: 64, stackA: 9, stackB: 9, stackPath: 4 };
+  const LIMITS = { mirrors: 64, bands: 16, auto: 1, single: 1, stack: 2, stackN: 64, stackA: 9, stackB: 9, stackPath: 4 };
 
   // The parameters that do not change a flake's shape: the look and the view.
   const SURFACE = new Set([

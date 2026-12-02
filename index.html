@@ -95,9 +95,19 @@
           <option value="0.004">Fit exact</option>
         </select>
       </div>
+      <div class="export-row">
+        <button id="btn-stl" class="primary" title="A solid to print, in millimetres: the flake as thick as one layer, a stack's layers in a ZIP, or the tower">Export STL</button>
+        <select id="stl-detail" title="How fine the solid is. Finer follows the outline more closely and makes a larger file; for a tower it sets the size of the cubes the surface is built from, and each step up roughly doubles the file. An Ultra tower is hundreds of megabytes.">
+          <option value="draft">Draft</option>
+          <option value="normal" selected>Normal</option>
+          <option value="fine">Fine</option>
+          <option value="ultra">Ultra</option>
+        </select>
+        <span class="note" id="stl-note"></span>
+      </div>
       <div class="export-row" id="zip-row">
-        <button id="btn-zip" class="primary" title="A ZIP with one cut file per layer, a sheet with all of them, a picture and assembly notes">Export ZIP</button>
-        <span class="note">The stack to cut: a file per layer, with gluing guides</span>
+        <button id="btn-zip" class="primary" title="A ZIP with one cut file (SVG) per layer, a sheet with all of them, a picture and assembly notes">Cut files</button>
+        <span class="note">ZIP of SVGs to cut: a layer per file, with gluing guides</span>
       </div>
       <div class="export-row checks">
         <label class="check"><input type="checkbox" id="svg-lines"> Inner lines in SVG</label>
@@ -121,6 +131,7 @@
 <script src="js/board.js"></script>
 <script src="js/stack.js"></script>
 <script src="js/zip.js"></script>
+<script src="js/mesh.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

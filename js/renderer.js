@@ -79,6 +79,20 @@
       this.pRead = new Program(gl, S.read, 'read');
       this.pLayer = new Program(gl, S.layer, 'layer');
       this.pStack = new Program(gl, S.stack, 'stack');
+      this.pTower = new Program(gl, S.tower, 'tower');
+      // A tower's slices: a 3D texture.
+      this.towerTex = null;
+      this.towerRes = 0;
+      this.towerN = 0;
+      // Its loose pieces, as a coarser 3D mask, when "largest piece only" is on.
+      this.looseTex = gl.createTexture();
+      this.looseOn = false;
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_3D, this.looseTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([0]));
+      for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.NEAREST);
+      for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE);
       // A stack's layers: one slice of an array texture each.
       this.stackTex = null;
       this.stackFbo = gl.createFramebuffer();
@@ -293,10 +307,174 @@
         gl.useProgram(P.prog);
         this._setField(P, fr, st, iso, keep);
         gl.uniform1f(P.loc('uSize'), res);
+        gl.uniform2f(P.loc('uTile'), 0, 0);
         gl.uniform1f(P.loc('uExtent'), KEEP_EXT);
+        gl.uniform1f(P.loc('uRange'), 16);
         this._draw();
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    /*
+     * Draws the slices of a tower into the 3D texture, bottom slice first.
+     * With `single`, the tower's loose pieces are found as well (the slices are
+     * read back at `maskRes` across and sorted into pieces that hold together
+     * in 3D) and left out of the picture.
+     */
+    updateTower(list, res, single, maskRes) {
+      const gl = this.gl;
+      const n = list.length;
+      this.looseOn = false;
+      if (single) {
+        const N = maskRes || 256;
+        const codes = this.readSlices(list, N, 16);
+        const vol = new Int8Array(codes.length);
+        for (let c = 0; c < codes.length; c++) vol[c] = codes[c] > 127 ? 1 : -1;
+        const mask = root.Mesh.looseMask(vol, N, N, n, 3);
+        if (mask) {
+          gl.activeTexture(gl.TEXTURE6);
+          gl.bindTexture(gl.TEXTURE_3D, this.looseTex);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, N, N, n, 0, gl.RED, gl.UNSIGNED_BYTE, mask);
+          this.looseOn = true;
+        }
+      }
+      if (!this.towerTex || this.towerN !== n || this.towerRes !== res) {
+        if (this.towerTex) gl.deleteTexture(this.towerTex);
+        this.towerTex = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_3D, this.towerTex);
+        gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R8, res, res, n);
+        for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR);
+        for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE);
+        this.towerN = n;
+        this.towerRes = res;
+      }
+      const P = this.pLayer;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.stackFbo);
+      gl.viewport(0, 0, res, res);
+      gl.useProgram(P.prog);
+      gl.uniform1f(P.loc('uSize'), res);
+      gl.uniform2f(P.loc('uTile'), 0, 0);
+      gl.uniform1f(P.loc('uExtent'), KEEP_EXT);
+      gl.uniform1f(P.loc('uRange'), 16);
+      for (let k = 0; k < n; k++) {
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.towerTex, 0, k);
+        this._setField(P, list[k].fr, list[k].st, list[k].iso, false);
+        this._draw();
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+
+    /*
+     * The slices of a tower as numbers, for making a mesh: one byte per point
+     * of an N x N grid per slice, 128 on the outline, higher inside, covering
+     * `range` texels in all. Slice after slice in one array.
+     */
+    readSlices(list, N, range) {
+      const gl = this.gl;
+      // The slices are drawn side by side into one large target and read back
+      // a sheet at a time: one trip to the GPU per sheet, not per slice.
+      const A = Math.max(N, 2048);
+      let t = this.grids.get(A);
+      if (!t) {
+        t = this._target(A, A, gl.RGBA8);
+        t.bytes = new Uint8Array(A * A * 4);
+        this.grids.set(A, t);
+      }
+      const across = Math.floor(A / N);
+      const perSheet = across * across;
+      const out = new Uint8Array(N * N * list.length);
+      const P = this.pLayer;
+      gl.useProgram(P.prog);
+      gl.uniform1f(P.loc('uSize'), N);
+      gl.uniform1f(P.loc('uExtent'), KEEP_EXT);
+      gl.uniform1f(P.loc('uRange'), range);
+      for (let first = 0; first < list.length; first += perSheet) {
+        const count = Math.min(perSheet, list.length - first);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+        for (let q = 0; q < count; q++) {
+          const x = (q % across) * N;
+          const y = Math.floor(q / across) * N;
+          gl.viewport(x, y, N, N);
+          gl.uniform2f(P.loc('uTile'), x, y);
+          this._setField(P, list[first + q].fr, list[first + q].st, list[first + q].iso, false);
+          this._draw();
+        }
+        const rows = Math.ceil(count / across) * N;
+        gl.readPixels(0, 0, A, rows, gl.RGBA, gl.UNSIGNED_BYTE, t.bytes);
+        for (let q = 0; q < count; q++) {
+          const x = (q % across) * N;
+          const y = Math.floor(q / across) * N;
+          let at = (first + q) * N * N;
+          for (let j = 0; j < N; j++) {
+            let from = 4 * ((y + j) * A + x);
+            for (let i = 0; i < N; i++, from += 4) out[at++] = t.bytes[from];
+          }
+        }
+      }
+      gl.uniform2f(P.loc('uTile'), 0, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return out;
+    }
+
+    _towerUniforms(st, view, ox, oy, ss, alpha) {
+      const gl = this.gl;
+      const P = this.pTower;
+      gl.useProgram(P.prog);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_3D, this.towerTex);
+      gl.uniform1i(P.loc('uVol'), 5);
+      gl.activeTexture(gl.TEXTURE6);
+      gl.bindTexture(gl.TEXTURE_3D, this.looseTex);
+      gl.uniform1i(P.loc('uLoose'), 6);
+      gl.uniform1i(P.loc('uLooseOn'), this.looseOn ? 1 : 0);
+      const g = Renderer.stackGeometry(st);
+      gl.uniform1f(P.loc('uHeight'), g.solid);
+      gl.uniform1f(P.loc('uTexel'), (2 * KEEP_EXT) / this.towerRes);
+      gl.uniform1f(P.loc('uSliceZ'), g.solid / this.towerN);
+      gl.uniform1f(P.loc('uLayerExt'), KEEP_EXT);
+      this._camera(P, st);
+      gl.uniform2f(P.loc('uCenter'), view.cx, view.cy);
+      gl.uniform1f(P.loc('uFit'), view.fit);
+      gl.uniform2f(P.loc('uOrigin'), ox, oy);
+      gl.uniform1f(P.loc('uView'), VIEW * Math.hypot(1, g.solid / 2));
+      gl.uniform1i(P.loc('uSS'), ss);
+      gl.uniform1i(P.loc('uAlpha'), alpha ? 1 : 0);
+      const c3 = (name, hex) => gl.uniform3fv(P.loc(name), hexToRgb(hex));
+      c3('uBgA', st.bgA);
+      c3('uBgB', st.bgB);
+      c3('uColLo', st.lo);
+      c3('uColHi', st.hi);
+      gl.uniform1f(P.loc('uSpec'), st.spec);
+      gl.uniform1f(P.loc('uGrain'), st.grain);
+      gl.uniform1f(P.loc('uVignette'), st.vignette);
+      gl.uniform1f(P.loc('uShadow'), st.shadow);
+      gl.uniform1f(P.loc('uPaper'), st.layers > 0 ? 1 : 0);
+    }
+
+    // The tower's picture, into the canvas. updateTower comes first.
+    renderTower(st, fast, view) {
+      const gl = this.gl;
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, cw, ch);
+      this._towerUniforms(st, view || { cx: cw / 2, cy: ch / 2, fit: Math.min(cw, ch) }, 0, 0, fast ? 1 : 2, false);
+      this._draw();
+    }
+
+    // The camera looks at the middle of a stack or tower from camPitch above
+    // the layers' plane; at camYaw 0 and straight above, the flake stands as
+    // it does flat.
+    _camera(P, st) {
+      const gl = this.gl;
+      const a = -Math.PI / 2 + st.camYaw;
+      const e = Math.max(-1.5, Math.min(1.5, st.camPitch));
+      const ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(e), se = Math.sin(e);
+      gl.uniform3f(P.loc('uCamR'), -sa, ca, 0);
+      gl.uniform3f(P.loc('uCamU'), -ca * se, -sa * se, ce);
+      gl.uniform3f(P.loc('uCamF'), -ce * ca, -ce * sa, -se);
     }
 
     _stackUniforms(st, view, ox, oy, ss, alpha) {
@@ -312,14 +490,7 @@
       gl.uniform1f(P.loc('uAir'), g.air);
       gl.uniform1f(P.loc('uTexel'), (2 * KEEP_EXT) / this.stackRes);
       gl.uniform1f(P.loc('uLayerExt'), KEEP_EXT);
-      // The camera looks at the stack's middle from camPitch above the layers'
-      // plane; at camYaw 0 and straight above, the flake stands as it does flat.
-      const a = -Math.PI / 2 + st.camYaw;
-      const e = Math.max(-1.5, Math.min(1.5, st.camPitch));
-      const ca = Math.cos(a), sa = Math.sin(a), ce = Math.cos(e), se = Math.sin(e);
-      gl.uniform3f(P.loc('uCamR'), -sa, ca, 0);
-      gl.uniform3f(P.loc('uCamU'), -ca * se, -sa * se, ce);
-      gl.uniform3f(P.loc('uCamF'), -ce * ca, -ce * sa, -se);
+      this._camera(P, st);
       gl.uniform2f(P.loc('uCenter'), view.cx, view.cy);
       gl.uniform1f(P.loc('uFit'), view.fit);
       gl.uniform2f(P.loc('uOrigin'), ox, oy);
@@ -419,7 +590,7 @@
 
       // The mask as fine as the picture's own pixels, within what memory allows.
       const keep = !!st.single;
-      if (!opt.stack) {
+      if (!opt.stack && !opt.tower) {
         if (keep) {
           const px = (Math.min(width, height) * KEEP_EXT) / VIEW;
           this.updateKeep(fr, st, iso, px > 4096 ? 8192 : px > 2048 ? 4096 : 2048);
@@ -440,7 +611,8 @@
           const th = Math.min(TILE, height - y0);
           gl.bindFramebuffer(gl.FRAMEBUFFER, this.tile.fbo);
           gl.viewport(0, 0, tw, th);
-          if (opt.stack) this._stackUniforms(st, view, x0, y0, ss, alpha);
+          if (opt.tower) this._towerUniforms(st, view, x0, y0, ss, alpha);
+          else if (opt.stack) this._stackUniforms(st, view, x0, y0, ss, alpha);
           else this._mainUniforms(this.pMain, fr, st, iso, view, x0, y0, ss, alpha, keep);
           this._draw();
           gl.readPixels(0, 0, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, buf);
@@ -472,9 +644,8 @@
      * sample (i, j) sits at ((i + 0.5) / N * 2 - 1) * extent. Islands are not
      * removed here.
      *
-     * Up to 2048 the result is a view on a buffer that the next call of the
-     * same size reuses: use it before reading again. Larger grids are read in
-     * tiles into an array of their own.
+     * The result is a buffer that the next call of the same size reuses: use
+     * it before reading again. Grids over 2048 across are read in tiles.
      */
     readGrid(fr, st, iso, N, which, extent) {
       const gl = this.gl;
@@ -485,7 +656,13 @@
         t.bytes = new Uint8Array(T * T * 4);
         this.grids.set(T, t);
       }
-      const out = N > T ? new Float32Array(N * N) : null;
+      // One large buffer is kept and used again: a fresh 8192 grid is 268 MB,
+      // and allocating that for each layer of a stack is slower than reading it.
+      let out = null;
+      if (N > T) {
+        if (!this.bigGrid || this.bigGrid.length !== N * N) this.bigGrid = new Float32Array(N * N);
+        out = this.bigGrid;
+      }
       const P = this.pRead;
       gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
       gl.useProgram(P.prog);
@@ -516,7 +693,8 @@
       const thick = Math.max(0.001, st.stackT / Math.max(1, st.stackSize / 2));
       const air = thick * Math.max(0, st.stackGap);
       const height = n * thick + (n - 1) * air;
-      return { n, thick, air, height, view: VIEW * Math.hypot(1, height / 2) };
+      // `solid` is the height with no air: the glued stack's, and the tower's.
+      return { n, thick, air, height, solid: n * thick, view: VIEW * Math.hypot(1, height / 2) };
     }
 
     // Arms point up at spin 0.

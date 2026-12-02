@@ -61,7 +61,7 @@
         { k: 'blend', label: 'Rim blend', min: 0, max: 2, digits: 3, hard: true, tip: 'Rounds the corner where the flake meets its outer radius.' },
         { k: 'bands', label: 'Inner lines', min: 0, max: 8, step: 1, digits: 0, hard: true, tip: 'Contours above the level: terraces in the relief, lines in the SVG.' },
         { k: 'bandGap', label: 'Line spacing', min: 0.02, max: 0.6, log: true, digits: 3, tip: 'The step in field value between inner lines.' },
-        { type: 'check', k: 'single', label: 'Largest piece only', tip: 'Drops every island and keeps the one connected piece with the largest area, in the view, the PNG and the SVG. While the flake moves, a piece appears or vanishes at once when it joins or leaves the largest one.' },
+        { type: 'check', k: 'single', label: 'Largest piece only', tip: 'Drops every island and keeps the one largest connected piece, in the view and in every export. A stack is treated layer by layer; a tower as one solid, so a bit that is loose in one slice stays if it joins the rest higher or lower. While things move, loose pieces show, and go when the picture settles.' },
       ],
     },
     {
@@ -93,17 +93,17 @@
       ],
     },
     {
-      title: 'Stack', note: 'layers of card', open: false, rows: [
-        { type: 'check', k: 'stack', label: 'Stack the flake in layers', tip: 'Shows a pile of flakes, each cut a step further along a path through the field. The flake itself is the top layer. Drag the picture to look around it.' },
-        { k: 'stackN', label: 'Layers', min: 2, max: 48, step: 1, digits: 0, hard: true, on: () => state.stack },
-        { type: 'choice', k: 'stackA', label: 'Shift along', options: window.Stack.AXES.map((a) => a.label), on: () => state.stack, tip: 'What changes from one layer to the next: the slice\'s place along an axis, or one of its turns.' },
+      title: 'Form', note: 'flat, stack or tower', open: false, rows: [
+        { type: 'choice', k: 'stack', label: 'Form', options: ['Flat flake', 'Stack of layers', 'Tower'], tip: 'A stack is a pile of flakes, each cut a step further along a path through the field, with the flake itself on top. A tower is the same thing made continuous: one smooth solid. Drag the picture to look around either.' },
+        { k: 'stackT', label: 'Thickness', min: 0.5, max: 10, digits: 1, hard: true, tip: 'One layer\'s thickness, in millimetres. A flat flake is this thick as an STL; a stack or a tower is this times the number of layers tall.' },
+        { k: 'stackSize', label: 'Flake size', min: 40, max: 400, digits: 0, hard: true, tip: 'The flake\'s diameter in millimetres: the size things are cut or printed at.' },
+        { k: 'stackN', label: 'Layers', min: 2, max: 48, step: 1, digits: 0, hard: true, on: () => state.stack, tip: 'How many layers a stack has. A tower is as tall as that many layers and runs over the same stretch of the path.' },
+        { type: 'choice', k: 'stackA', label: 'Shift along', options: window.Stack.AXES.map((a) => a.label), on: () => state.stack, tip: 'What changes on the way up: the slice\'s place along an axis, or one of its turns.' },
         { k: 'stackStep', label: 'Step per layer', min: -0.06, max: 0.06, digits: 4, on: () => state.stack, tip: 'How far each layer is from the one above it, measured along the path. Small steps make neighbouring layers alike.' },
         { type: 'choice', k: 'stackPath', label: 'Path', options: window.Stack.PATHS.map((q) => q.label), on: () => state.stack, tip: 'The shape of the way through the field. A closed loop and a figure-8 come back to where they started, so the bottom layer is one step from the top one.' },
         { type: 'choice', k: 'stackB', label: 'Second axis', options: window.Stack.AXES.map((a) => a.label), on: () => state.stack && window.Stack.PATHS[state.stackPath].two, tip: 'Paths that bend are drawn in the plane of the two axes.' },
-        { k: 'stackT', label: 'Thickness', min: 0.5, max: 10, digits: 1, hard: true, on: () => state.stack, tip: 'One layer\'s thickness, in millimetres.' },
-        { k: 'stackSize', label: 'Flake size', min: 40, max: 400, digits: 0, hard: true, on: () => state.stack, tip: 'The flake\'s diameter in millimetres: the size the layers are cut at.' },
-        { k: 'stackGap', label: 'Pull apart', min: 0, max: 4, digits: 2, hard: true, on: () => state.stack, tip: 'Air between the layers in the picture, in thicknesses, to see each one. The cut files do not change.' },
-        { type: 'choice', k: 'stackPin', label: 'Alignment', options: { 0: 'No holes', 2: '2 mm holes', 3: '3 mm holes', 4: '4 mm holes', 6: '6 mm holes' }, on: () => state.stack, tip: 'Holes for two pins or skewers through every layer, placed where all the layers are solid, so the pile lines up while the glue sets.' },
+        { k: 'stackGap', label: 'Pull apart', min: 0, max: 4, digits: 2, hard: true, on: () => state.stack === 1, tip: 'Air between the layers of a stack in the picture, in thicknesses, to see each one. The files do not change.' },
+        { type: 'choice', k: 'stackPin', label: 'Alignment', options: { 0: 'No holes', 2: '2 mm holes', 3: '3 mm holes', 4: '4 mm holes', 6: '6 mm holes' }, on: () => state.stack === 1, tip: 'Holes for two pins or skewers through every layer of a stack, placed where all the layers are solid, so the pile lines up while the glue sets.' },
       ],
     },
     {
@@ -134,7 +134,7 @@
     state[k] = v;
     if (ui[k]) ui[k].sync();
     if (k === 'auto' || k === 'stack' || k === 'stackPath') syncAll();
-    if (k === 'stack') stackMode();
+    if (k === 'stack' || k === 'stackT') stackMode();
     touch();
   }
 
@@ -300,6 +300,7 @@
   let renderer = null;
   let dirty = true; // the state changed: draw
   let settled = false; // the sharp frame has been drawn
+  let refined = true; // and so has its slow part, if it has one
   let lastMove = 0;
   let busy = false; // an export owns the GL context
   let liveDpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -369,7 +370,9 @@
     return { cx: W / 2, cy: r.top / 2, fit: Math.min(W, r.top) };
   }
 
-  function draw(fast) {
+  // `fast` while things move. `refine` adds the slow part of the sharp picture
+  // (see needsRefining).
+  function draw(fast, refine) {
     const dpr = fast ? liveDpr : Math.min(window.devicePixelRatio || 1, 2);
     const w = Math.max(2, Math.round(stage.clientWidth * dpr));
     const h = Math.max(2, Math.round(stage.clientHeight * dpr));
@@ -381,6 +384,20 @@
     const st = trans.phase === 1 ? trans.from : state;
     const f = freeArea();
     const view = { cx: f.cx * dpr, cy: h - f.cy * dpr, fit: Math.max(2, f.fit * dpr) };
+    if (st.stack === 2) {
+      // The tower's slices, likewise drawn again only when they change.
+      // Loose pieces are only taken out in the refining pass (needsRefining).
+      const res = fast ? 256 : 512;
+      const slices = fast ? 48 : 96;
+      const single = !!refine && !!st.single;
+      const key = 'tower' + F.shapeKey({ ...st, iso: st.auto ? 0 : st.iso }) + grow + '|' + res + single;
+      if (key !== stackDrawn) {
+        renderer.updateTower(stackScene(grow, st, slices), res, single, 256);
+        stackDrawn = key;
+      }
+      renderer.renderTower(st, fast, view);
+      return;
+    }
     if (st.stack) {
       // The layers are drawn again only when one of them changes; looking
       // around the stack reuses them. Coarser while moving, and islands are
@@ -403,11 +420,12 @@
    * The layers of the stack, bottom first: each with its frame and its level.
    * With "hold the solid share" on, every layer gets the level that keeps that
    * share of it solid, as the flake would have at that place.
+   * With `slices`, that many cuts over the same stretch of path: a tower.
    */
   let stackDrawn = '';
-  function stackScene(g, st) {
+  function stackScene(g, st, slices) {
     st = st || state;
-    const list = window.Stack.layers(st).map((ls) => {
+    const list = window.Stack.layers(st, slices).map((ls) => {
       const fr = K.makeFrame(ls);
       const iso = ls.auto ? K.autoLevel(fr, ls, ls.fill * g) : ls.iso + (1 - g) * 3;
       return { fr, st: ls, iso };
@@ -420,10 +438,18 @@
     return list;
   }
 
-  // Stack mode changes what a drag does, and what can be exported.
+  // A tower's loose pieces take a few tenths of a second to find (its slices
+  // are read back and sorted into pieces), so the sharp picture is shown first
+  // and they are taken out once things have stayed still a little longer.
+  const needsRefining = () => state.stack === 2 && !!state.single;
+
+  // The form changes what a drag does, and what the exports hold.
   function stackMode() {
-    document.body.classList.toggle('stacking', !!state.stack);
-    $('hint-drag').textContent = state.stack ? 'look around the stack' : 'glide through the field';
+    const form = state.stack;
+    document.body.classList.toggle('stacking', form === 1);
+    $('hint-drag').textContent = form === 2 ? 'look around the tower' : form ? 'look around the stack' : 'glide through the field';
+    $('stl-note').textContent =
+      form === 2 ? 'The tower, one solid' : form ? `ZIP: an STL per layer, ${fmt(state.stackT, 1)} mm each` : `The flake, ${fmt(state.stackT, 1)} mm thick`;
     stackDrawn = '';
   }
 
@@ -643,6 +669,19 @@
 
   // The picture as a 2D canvas.
   async function makePNG(opt) {
+    // Nothing else may draw while the tiles are rendered: the live view would
+    // change the textures under them.
+    const held = busy;
+    busy = true;
+    try {
+      return await paintPNG(opt);
+    } finally {
+      busy = held;
+      dirty = true;
+    }
+  }
+
+  async function paintPNG(opt) {
     const [width, height] = opt && opt.width ? [opt.width, opt.height] : pngSize();
     if (trans.phase) {
       trans.phase = 0; // export the finished flake, not a frame of its growth
@@ -655,6 +694,11 @@
       alpha: opt && 'alpha' in opt ? opt.alpha : $('opt-clear').checked,
       onProgress: opt && opt.onProgress,
     };
+    if (state.stack === 2) {
+      renderer.updateTower(stackScene(1, state, Math.min(width, height) > 2400 ? 160 : 112), 512, !!state.single, 288);
+      stackDrawn = '';
+      return renderer.renderImage(null, state, 0, { ...common, tower: true });
+    }
     if (state.stack) {
       // Finer layers for a big picture, within reason for the GPU's memory.
       const res = Math.min(width, height) > 2400 && state.stackN <= 24 ? 2048 : 1024;
@@ -782,7 +826,7 @@
    * two alignment pins go through all the layers where every one is solid.
    */
   async function exportStack() {
-    if (busy || !state.stack) return;
+    if (busy || state.stack !== 1) return;
     busy = true;
     progress(0);
     try {
@@ -957,8 +1001,209 @@
     }
   }
 
+  /*
+   * A layer's outline as shapes for a solid, in millimetres, centred on the
+   * flake: the grid is traced, the loops thinned to straight pieces within
+   * `tol`, and sorted into outlines and holes. `extra` are loops to add (the
+   * alignment holes).
+   */
+  function layerShapes(grid, N, tol, extra) {
+    const extent = window.Renderer.KEEP_EXT;
+    const cell = (2 * extent * (state.stackSize / 2)) / N;
+    const half = extent * (state.stackSize / 2);
+    const loops = [];
+    for (const loop of window.Contour.trace(grid, N, 0)) {
+      const P = new Array(loop.length);
+      for (let i = 0; i < loop.length; i += 2) {
+        P[i] = (loop[i] + 0.5) * cell - half;
+        P[i + 1] = (loop[i + 1] + 0.5) * cell - half;
+      }
+      if (Math.abs(window.Mesh.area(P)) < 12 * cell * cell) continue; // a speck
+      const S = window.Mesh.simplify(P, tol);
+      if (S.length >= 6) loops.push(S);
+    }
+    return window.Mesh.polygons(loops.concat(extra || []));
+  }
+
+  // The settings of an STL export: the grid outlines are traced on, how
+  // closely they are followed, and a tower's cubes across the flake.
+  function stlDetail() {
+    return {
+      draft: { grid: 1024, tol: 0.06, cubes: 192 },
+      normal: { grid: 2048, tol: 0.03, cubes: 288 },
+      fine: { grid: 4096, tol: 0.015, cubes: 400 },
+      ultra: { grid: 8192, tol: 0.006, cubes: 576 },
+    }[$('stl-detail').value];
+  }
+
+  /*
+   * The solid to print, as STL, in millimetres:
+   *   a flat flake   the flake, as thick as one layer;
+   *   a stack        a ZIP with one STL per layer, each lying flat, and one of
+   *                  the pile as it stands when put together;
+   *   a tower        the continuous solid.
+   */
+  async function exportSTL() {
+    if (busy) return;
+    busy = true;
+    progress(0);
+    try {
+      if (trans.phase) {
+        trans.phase = 0;
+        grow = 1;
+      }
+      const form = state.stack;
+      toast(form === 2 ? 'Building the tower…' : form ? 'Building the layers…' : 'Building the solid…', 180000);
+      await new Promise((res) => setTimeout(res, 30));
+      const detail = stlDetail();
+      const extent = window.Renderer.KEEP_EXT;
+      const D = state.stackSize;
+      const T = state.stackT;
+      const id = F.id(state);
+      const M3 = window.Mesh;
+      let result;
+
+      if (form === 2) {
+        // Cubes as wide as they are tall, as near as the height allows.
+        const N = detail.cubes;
+        const cube = (2 * extent * (D / 2)) / N;
+        const height = Math.round(state.stackN) * T;
+        const slices = Math.max(8, Math.min(400, Math.round(height / cube)));
+        const scene = stackScene(1, state, slices);
+        progress(0.1);
+        await breathe();
+        const codes = renderer.readSlices(scene, N, 4);
+        progress(0.45);
+        await breathe();
+        // The block: an empty slice under and over the tower closes its ends.
+        const nz = slices + 2;
+        const vol = new Int8Array(N * N * nz).fill(-127);
+        for (let c = 0, at = N * N; c < codes.length; c++, at++) {
+          // 128 is the outline and the bytes span 4 cubes: +-1 cube is +-64.
+          const v = (codes[c] - 127.5) * 2;
+          vol[at] = v > 127 ? 127 : v < -127 ? -127 : v;
+        }
+        const pieces = state.single ? M3.keepLargest(vol, N, N, nz) : 0;
+        progress(0.6);
+        await breathe();
+        const mesh = M3.surfaceNets(vol, N, N, nz);
+        progress(0.85);
+        await breathe();
+        // A cube's corner i sits at (i + 0.5) cubes from the block's edge; slice
+        // k of the block is the middle of layer k - 1.
+        const dz = height / slices;
+        const file = M3.stlMesh(mesh, [cube, cube, dz], [0.5 * cube - extent * (D / 2), 0.5 * cube - extent * (D / 2), -0.5 * dz], `4D Snowflake tower ${id}`);
+        const count = mesh.tri.length / 3;
+        download(new Blob([file], { type: 'model/stl' }), `snowflake-tower-${id}.stl`);
+        const dropped = pieces > 1 ? `, ${pieces - 1} loose piece${pieces > 2 ? 's' : ''} dropped` : '';
+        toast(`Tower saved: ${D} x ${D} x ${fmt(height, 1)} mm, ${count > 2e6 ? (count / 1e6).toFixed(1) + 'M' : (count / 1000).toFixed(0) + 'k'} triangles, ${(file.length / 1e6).toFixed(0)} MB${dropped}`, 6000);
+        result = { kind: 'tower', files: [{ name: 'tower.stl', data: file }], triangles: count, pieces, slices, cube };
+      } else if (form === 1) {
+        const scene = stackScene(1);
+        const n = scene.length;
+        const pad = (v) => String(v).padStart(2, '0');
+        // First a coarse look at every layer, for the alignment holes: the same
+        // rule as in the cut files, here as round holes through each solid.
+        const M = 512;
+        const common = new Uint8Array(M * M).fill(1);
+        for (let k = 0; k < n; k++) {
+          const { fr, st, iso } = scene[k];
+          const coarse = renderer.readGrid(fr, st, iso, M, 0, extent);
+          if (state.single) window.Pieces.dropIslands(coarse, M);
+          for (let c = 0; c < M * M; c++) if (!(coarse[c] > 0)) common[c] = 0;
+        }
+        const pinR = state.stackPin / 2;
+        const cellM = (2 * extent * (D / 2)) / M;
+        const pins = pinR > 0 ? window.Stack.pins(common, M, (pinR + 1.2) / cellM) : [];
+        const holes = pins.map((c) => {
+          const cx = (c.i + 0.5) * cellM - extent * (D / 2);
+          const cy = (c.j + 0.5) * cellM - extent * (D / 2);
+          const ring = [];
+          for (let t = 0; t < 32; t++) ring.push(cx + pinR * Math.cos((t * Math.PI) / 16), cy + pinR * Math.sin((t * Math.PI) / 16));
+          return ring;
+        });
+        const files = [];
+        const all = [];
+        let total = 0;
+        // Then each layer finely, one at a time.
+        for (let k = 0; k < n; k++) {
+          const { fr, st, iso } = scene[k];
+          const grid = renderer.readGrid(fr, st, iso, detail.grid, 0, extent);
+          if (state.single) window.Pieces.dropIslands(grid, detail.grid);
+          const shapes = layerShapes(grid, detail.grid, detail.tol, holes);
+          const flat = M3.extrude(shapes, 0, T);
+          files.push({ name: `layer-${pad(k + 1)}.stl`, data: M3.stl(flat, `4D Snowflake ${id} layer ${k + 1} of ${n}`) });
+          // The same triangles, lifted to this layer's height, for the pile.
+          const lifted = flat.slice();
+          for (let z = 2; z < lifted.length; z += 3) lifted[z] += k * T;
+          all.push(lifted);
+          total += flat.length / 9;
+          progress((0.95 * (k + 1)) / n);
+          await breathe();
+        }
+        const pile = new Float32Array(all.reduce((sum, a) => sum + a.length, 0));
+        let at = 0;
+        for (const a of all) {
+          pile.set(a, at);
+          at += a.length;
+        }
+        files.push({ name: 'stack-assembled.stl', data: M3.stl(pile, `4D Snowflake ${id} stack of ${n}`) });
+        files.push({
+          name: 'README.txt',
+          data: [
+            `4D Snowflake: a stack of ${n} layers, as solids`,
+            '',
+            `Open this stack again:  ${linkOf(F.encode(state))}`,
+            '',
+            'FILES',
+            `  layer-01.stl ... layer-${pad(n)}.stl   one layer each, lying flat on z = 0, in millimetres`,
+            '  stack-assembled.stl             every layer at its height in the pile, for a look at the whole.',
+            '                                  The layers in it touch but are separate solids.',
+            '',
+            'MEASURES',
+            `  flake diameter    ${D} mm`,
+            `  layer thickness   ${T} mm`,
+            `  layers            ${n}, ${(n * T).toFixed(1)} mm tall when put together`,
+            pins.length
+              ? `  alignment holes   ${pins.length === 2 ? 'two' : 'one'}, ${state.stackPin} mm across, in the same place in every layer`
+              : state.stackPin > 0
+                ? '  alignment holes   none: no place is solid in every layer with room for a hole'
+                : '  alignment holes   none (switched off)',
+            '',
+            `Layer 01 is the bottom, layer ${pad(n)} the top. Every layer keeps the turn it has in its file.`,
+            state.single ? 'Each layer is its one largest piece.' : 'A layer may be in several pieces.',
+            '',
+          ].join('\n'),
+        });
+        download(new Blob([window.Zip.build(files)], { type: 'application/zip' }), `snowflake-stack-${id}-stl.zip`);
+        toast(`Stack saved: ${n} STL layers, ${(total / 1000).toFixed(0)}k triangles`, 5000);
+        result = { kind: 'stack', files, pins };
+      } else {
+        const { fr, iso } = current(1);
+        const grid = renderer.readGrid(fr, state, iso, detail.grid, 0, extent);
+        if (state.single) window.Pieces.dropIslands(grid, detail.grid);
+        progress(0.5);
+        await breathe();
+        const tris = M3.extrude(layerShapes(grid, detail.grid, detail.tol), 0, T);
+        const file = M3.stl(tris, `4D Snowflake ${id}`);
+        download(new Blob([file], { type: 'model/stl' }), `snowflake-${id}.stl`);
+        toast(`STL saved: ${D} mm across, ${fmt(T, 1)} mm thick, ${tris.length / 9} triangles`, 5000);
+        result = { kind: 'flat', files: [{ name: 'flake.stl', data: file }], tris };
+      }
+      return result;
+    } catch (err) {
+      console.error(err);
+      toast('The STL could not be made: ' + err.message, 6000);
+    } finally {
+      busy = false;
+      progress(null);
+      stackDrawn = '';
+      dirty = true;
+    }
+  }
+
   // The export settings are not part of a flake: they stay with this browser.
-  const PREFS = ['png-size', 'png-aspect', 'svg-grid', 'svg-fit', 'svg-lines', 'opt-clear'];
+  const PREFS = ['png-size', 'png-aspect', 'svg-grid', 'svg-fit', 'stl-detail', 'svg-lines', 'opt-clear'];
   function loadPrefs() {
     let saved = {};
     try {
@@ -1126,6 +1371,10 @@
     } else if (!settled && now - lastMove > 140) {
       draw(false);
       settled = true;
+      refined = !needsRefining();
+    } else if (settled && !refined && now - lastMove > 500) {
+      draw(false, true);
+      refined = true;
     }
   }
 
@@ -1166,6 +1415,7 @@
     $('btn-png').addEventListener('click', exportPNG);
     $('btn-svg').addEventListener('click', exportSVG);
     $('btn-zip').addEventListener('click', exportStack);
+    $('btn-stl').addEventListener('click', exportSTL);
     stackMode();
     loadPrefs();
     $('opt-clear').title = 'PNG: transparent around the flake. SVG: no background rectangle.';
@@ -1228,7 +1478,7 @@
   }
 
   // For the console and for tests.
-  window.Snow = { state, DEFAULTS, LOOKS, set, encode: F.encode, share, makePNG, makeSVG, exportStack, stackScene, compareGPU, current, get viewing() { return viewing; }, get renderer() { return renderer; } };
+  window.Snow = { state, DEFAULTS, LOOKS, set, encode: F.encode, share, makePNG, makeSVG, exportStack, exportSTL, stackScene, compareGPU, current, get viewing() { return viewing; }, get renderer() { return renderer; } };
 
   start();
 })();
